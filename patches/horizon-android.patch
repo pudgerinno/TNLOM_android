@@ -1,8 +1,24 @@
 diff --git a/Cargo.lock b/Cargo.lock
-index 5a5338c..a4e94dd 100644
+index 5a5338c070..8a69135ec5 100644
 --- a/Cargo.lock
 +++ b/Cargo.lock
-@@ -2321,6 +2321,16 @@ dependencies = [
+@@ -201,6 +201,15 @@ version = "1.0.105"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
+ 
++[[package]]
++name = "ar_archive_writer"
++version = "0.5.5"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "523e5e187fff36fcb8d1d19ccf0ca4ca43ec3d158316057f66dc6f72716bc5ec"
++dependencies = [
++ "object 0.39.1",
++]
++
+ [[package]]
+ name = "arbitrary"
+ version = "1.5.0"
+@@ -2321,6 +2330,17 @@ dependencies = [
  name = "horizon-addresses"
  version = "0.1.0"
  
@@ -13,14 +29,60 @@ index 5a5338c..a4e94dd 100644
 + "horizon-client",
 + "horizon-game",
 + "horizon-guest-stack",
++ "libc",
 + "winit",
 +]
 +
  [[package]]
  name = "horizon-anticheat"
  version = "0.1.0"
+@@ -2796,6 +2816,7 @@ name = "horizon-guest-stack"
+ version = "0.1.0"
+ dependencies = [
+  "libc",
++ "stacker",
+ ]
+ 
+ [[package]]
+@@ -5631,6 +5652,16 @@ dependencies = [
+  "thiserror 2.0.21",
+ ]
+ 
++[[package]]
++name = "psm"
++version = "0.1.32"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "4dcd034599e63b970727f70d79e02d62390a4a84f7c6b827c27c46d5ac3fa622"
++dependencies = [
++ "ar_archive_writer",
++ "cc",
++]
++
+ [[package]]
+ name = "pulley-interpreter"
+ version = "50.0.4"
+@@ -6580,6 +6611,19 @@ version = "1.2.1"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
+ 
++[[package]]
++name = "stacker"
++version = "0.1.25"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "707f49d46706bacf8a2b00d51dace3f9de527c13eec3778f570c411f89e69967"
++dependencies = [
++ "cc",
++ "cfg-if",
++ "libc",
++ "psm",
++ "windows-sys 0.61.2",
++]
++
+ [[package]]
+ name = "static_assertions"
+ version = "1.1.0"
 diff --git a/Cargo.toml b/Cargo.toml
-index b0bc415..800cd49 100644
+index b0bc41521d..800cd49bf4 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
 @@ -1,6 +1,7 @@
@@ -33,10 +95,10 @@ index b0bc415..800cd49 100644
      "crates/horizon-game-discovery",
 diff --git a/crates/horizon-android/Cargo.toml b/crates/horizon-android/Cargo.toml
 new file mode 100644
-index 0000000..c1c9fff
+index 0000000000..745df15f63
 --- /dev/null
 +++ b/crates/horizon-android/Cargo.toml
-@@ -0,0 +1,17 @@
+@@ -0,0 +1,18 @@
 +[package]
 +name = "horizon-android"
 +version = "0.1.0"
@@ -50,16 +112,17 @@ index 0000000..c1c9fff
 +crate-type = ["cdylib"]
 +
 +[dependencies]
++libc = "0.2"
 +horizon-game = { path = "../horizon-game", default-features = false }
 +horizon-guest-stack = { path = "../horizon-guest-stack" }
 +horizon-client = { path = "../horizon-client", default-features = false }
 +winit = { version = "0.30", default-features = false, features = ["android-native-activity", "rwh_06"] }
 diff --git a/crates/horizon-android/src/lib.rs b/crates/horizon-android/src/lib.rs
 new file mode 100644
-index 0000000..da92f2e
+index 0000000000..9e904f42bb
 --- /dev/null
 +++ b/crates/horizon-android/src/lib.rs
-@@ -0,0 +1,45 @@
+@@ -0,0 +1,62 @@
 +//! NativeActivity entry. Android starts `android_main` on its own thread;
 +//! it hands the app to winit's event loop (via `horizon_client::platform_loop`)
 +//! and runs the normal game entry.
@@ -71,9 +134,24 @@ index 0000000..da92f2e
 +
 +#![cfg(target_os = "android")]
 +
++use std::os::fd::AsRawFd;
 +use winit::platform::android::activity::AndroidApp;
 +
 +const SHARED: &str = "/sdcard/Horizon";
++
++/// Android discards stdout and stderr, where the game reports why it stops. Send both to
++/// `/sdcard/Horizon/log.txt`, or to the app's private dir if shared storage is not writable.
++fn redirect_output(files: &std::path::Path) {
++    let _ = std::fs::create_dir_all(SHARED);
++    let log = std::fs::File::create(format!("{SHARED}/log.txt"))
++        .or_else(|_| std::fs::File::create(files.join("log.txt")));
++    let Ok(log) = log else { return };
++    // SAFETY: both targets are the process's standard descriptors, and `log` is open.
++    unsafe {
++        libc::dup2(log.as_raw_fd(), libc::STDOUT_FILENO);
++        libc::dup2(log.as_raw_fd(), libc::STDERR_FILENO);
++    }
++}
 +
 +#[unsafe(no_mangle)]
 +fn android_main(app: AndroidApp) {
@@ -91,6 +169,8 @@ index 0000000..da92f2e
 +        std::env::set_var("RUST_BACKTRACE", "1");
 +    }
 +
++    redirect_output(&files);
++
 +    let extra = std::fs::read_to_string(format!("{SHARED}/args.txt"))
 +        .ok()
 +        .and_then(|t| t.lines().next().map(str::to_owned))
@@ -106,7 +186,7 @@ index 0000000..da92f2e
 +    horizon_guest_stack::run_main(|| horizon_game::main());
 +}
 diff --git a/crates/horizon-client/src/entry.rs b/crates/horizon-client/src/entry.rs
-index 40f2cc7..c6d7b8b 100644
+index 40f2cc7d4a..c6d7b8b6f7 100644
 --- a/crates/horizon-client/src/entry.rs
 +++ b/crates/horizon-client/src/entry.rs
 @@ -27,7 +27,7 @@ pub fn prepare() -> Startup {
@@ -119,7 +199,7 @@ index 40f2cc7..c6d7b8b 100644
          let options = game::Options::validate(launch.clone())?;
          Ok((launch, options))
 diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.rs
-index 1c2d9ae..7847992 100644
+index 1c2d9ae6fc..78479922ae 100644
 --- a/crates/horizon-client/src/game.rs
 +++ b/crates/horizon-client/src/game.rs
 @@ -177,7 +177,7 @@ use winit::{
@@ -132,7 +212,7 @@ index 1c2d9ae..7847992 100644
      window::{CursorGrabMode, Window, WindowId},
  };
 diff --git a/crates/horizon-client/src/game/runtime/loading_screen.rs b/crates/horizon-client/src/game/runtime/loading_screen.rs
-index 81d368e..f301f81 100644
+index 81d368e53d..f301f813aa 100644
 --- a/crates/horizon-client/src/game/runtime/loading_screen.rs
 +++ b/crates/horizon-client/src/game/runtime/loading_screen.rs
 @@ -36,7 +36,7 @@ pub(super) fn run_event_loop(mut game: Game<'_>) -> Result<()> {
@@ -145,7 +225,7 @@ index 81d368e..f301f81 100644
      narrator::stop();
      leave_fullscreen_after(&result, &mut game.settings);
 diff --git a/crates/horizon-client/src/game/runtime/no_resources.rs b/crates/horizon-client/src/game/runtime/no_resources.rs
-index dfb8aa9..b47c3cf 100644
+index dfb8aa90ae..b47c3cf7ee 100644
 --- a/crates/horizon-client/src/game/runtime/no_resources.rs
 +++ b/crates/horizon-client/src/game/runtime/no_resources.rs
 @@ -42,7 +42,7 @@ pub(super) fn show(looked_in: &std::path::Path, settings: &Settings) -> Result<(
@@ -158,7 +238,7 @@ index dfb8aa9..b47c3cf 100644
  }
  
 diff --git a/crates/horizon-client/src/game/runtime/resource_loader.rs b/crates/horizon-client/src/game/runtime/resource_loader.rs
-index 1bd52bc..86e0e45 100644
+index 1bd52bc748..86e0e455ca 100644
 --- a/crates/horizon-client/src/game/runtime/resource_loader.rs
 +++ b/crates/horizon-client/src/game/runtime/resource_loader.rs
 @@ -305,7 +305,7 @@ pub(super) fn run_loading(
@@ -171,7 +251,7 @@ index 1bd52bc..86e0e45 100644
      match &mut app {
          // Ready: splitscreen around P1's game.
 diff --git a/crates/horizon-client/src/game/runtime/window_handler.rs b/crates/horizon-client/src/game/runtime/window_handler.rs
-index e230325..606dab3 100644
+index e230325f5b..606dab3040 100644
 --- a/crates/horizon-client/src/game/runtime/window_handler.rs
 +++ b/crates/horizon-client/src/game/runtime/window_handler.rs
 @@ -642,6 +642,14 @@ impl ApplicationHandler for Game<'_> {
@@ -190,7 +270,7 @@ index e230325..606dab3 100644
              && !self.scripted_run()
              && !self.unclaimed_window
 diff --git a/crates/horizon-client/src/lib.rs b/crates/horizon-client/src/lib.rs
-index 34a4578..2bf4628 100644
+index 34a4578059..2bf4628ba7 100644
 --- a/crates/horizon-client/src/lib.rs
 +++ b/crates/horizon-client/src/lib.rs
 @@ -7,6 +7,7 @@ pub use horizon_client_lib::carrier_store;
@@ -203,7 +283,7 @@ index 34a4578..2bf4628 100644
  // dylib, and the allocator must be the one its code and the mods' executable share. The Windows and macOS archives
 diff --git a/crates/horizon-client/src/platform_loop.rs b/crates/horizon-client/src/platform_loop.rs
 new file mode 100644
-index 0000000..a805cff
+index 0000000000..a805cff0af
 --- /dev/null
 +++ b/crates/horizon-client/src/platform_loop.rs
 @@ -0,0 +1,80 @@
@@ -287,3 +367,63 @@ index 0000000..a805cff
 +        _ => Vec::new(),
 +    }
 +}
+diff --git a/crates/horizon-guest-stack/Cargo.toml b/crates/horizon-guest-stack/Cargo.toml
+index 5ab0f447b4..6ba08d94ec 100644
+--- a/crates/horizon-guest-stack/Cargo.toml
++++ b/crates/horizon-guest-stack/Cargo.toml
+@@ -9,5 +9,8 @@ description = "Guest stack reservations and executable startup without allocator
+ [target.'cfg(unix)'.dependencies]
+ libc = "0.2"
+ 
++[target.'cfg(target_os = "android")'.dependencies]
++stacker = "0.1"
++
+ [lints]
+ workspace = true
+diff --git a/crates/horizon-guest-stack/src/lib.rs b/crates/horizon-guest-stack/src/lib.rs
+index f6d7579eac..5972aedc4e 100644
+--- a/crates/horizon-guest-stack/src/lib.rs
++++ b/crates/horizon-guest-stack/src/lib.rs
+@@ -62,8 +62,20 @@ pub fn run_main<R>(body: impl FnOnce() -> R) -> R {
+             });
+         }
+     }
+-    prepare_main();
+-    body()
++    // Android: `android_main` runs on a small thread made by the glue, and winit's looper belongs to
++    // that thread, so the game stays on it and runs on a new guest-sized stack.
++    #[cfg(target_os = "android")]
++    {
++        stacker::grow(REQUIRED + HOST_HEADROOM, move || {
++            prepare_main();
++            body()
++        })
++    }
++    #[cfg(not(target_os = "android"))]
++    {
++        prepare_main();
++        body()
++    }
+ }
+ 
+ thread_local! {
+@@ -454,7 +466,18 @@ fn inspect_current() -> Result<(), &'static str> {
+             return too_small(high - low, "GetCurrentThreadStackLimits");
+         }
+     }
+-    #[cfg(not(any(target_os = "linux", target_vendor = "apple", windows)))]
++    // `stacker` knows the bounds both of a spawned thread and of the stack `run_main` made.
++    #[cfg(target_os = "android")]
++    return match stacker::remaining_stack() {
++        Some(room) if room >= GUEST_STACK_BYTES => Ok(()),
++        _ => Err("GuestStackUnavailable: the calling thread's stack is too small"),
++    };
++    #[cfg(not(any(
++        target_os = "linux",
++        target_os = "android",
++        target_vendor = "apple",
++        windows
++    )))]
+     return Err("GuestStackUnavailable: stack inspection is unsupported on this platform");
+     #[cfg(any(target_os = "linux", target_vendor = "apple", windows))]
+     Ok(())
