@@ -119,10 +119,10 @@ index 0000000000..745df15f63
 +winit = { version = "0.30", default-features = false, features = ["android-native-activity", "rwh_06"] }
 diff --git a/crates/horizon-android/src/lib.rs b/crates/horizon-android/src/lib.rs
 new file mode 100644
-index 0000000000..9e904f42bb
+index 0000000000..63e326dc1b
 --- /dev/null
 +++ b/crates/horizon-android/src/lib.rs
-@@ -0,0 +1,62 @@
+@@ -0,0 +1,64 @@
 +//! NativeActivity entry. Android starts `android_main` on its own thread;
 +//! it hands the app to winit's event loop (via `horizon_client::platform_loop`)
 +//! and runs the normal game entry.
@@ -184,6 +184,8 @@ index 0000000000..9e904f42bb
 +
 +    horizon_client::platform_loop::set_android_app(app);
 +    horizon_guest_stack::run_main(|| horizon_game::main());
++    // The game runs once per process (winit allows one event loop): end it with the game.
++    std::process::exit(0);
 +}
 diff --git a/crates/horizon-client/src/entry.rs b/crates/horizon-client/src/entry.rs
 index 40f2cc7d4a..c6d7b8b6f7 100644
