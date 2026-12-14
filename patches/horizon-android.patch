@@ -302,16 +302,19 @@ index 3d4e512637..22a81258b7 100644
      }
 diff --git a/crates/horizon-client/src/game/interface/touch_input.rs b/crates/horizon-client/src/game/interface/touch_input.rs
 new file mode 100644
-index 0000000000..fe93a10d55
+index 0000000000..58bf6fb8d5
 --- /dev/null
 +++ b/crates/horizon-client/src/game/interface/touch_input.rs
-@@ -0,0 +1,97 @@
+@@ -0,0 +1,104 @@
 +//! On-screen controls on Android: fingers drive `TouchControls`, whose state joins the
 +//! controller path. Attack and use act on the crosshair.
 +use super::*;
 +use horizon_client_render::gamepad::PadState;
 +use horizon_client_render::touch::{self, Control, TouchControls, layout};
 +use winit::event::{Touch, TouchPhase};
++
++/// `Entity.turn` units (0.15 degrees each) for a swipe across the screen's whole width.
++const SWIPE_TURN: f64 = 1700.0;
 +
 +/// A new set of controls, without the buttons this port does not wire up yet.
 +pub(in crate::game) fn controls() -> TouchControls {
@@ -377,9 +380,13 @@ index 0000000000..fe93a10d55
 +        ];
 +        let delta = self.pad.touch.update(finger.id, point, started, ended);
 +        if delta != [0.0; 2] {
-+            let [x, y] = touch::camera_delta(delta, width, height, &self.pad.touch.settings);
-+            self.mouse
-+                .on_move(0.0, 0.0, f64::from(x), f64::from(y), true, true);
++            // Turned at once, like a controller's stick: the mouse path waits for a grabbed
++            // pointer, which Android does not have.
++            let aspect = f64::from(height) / f64::from(width);
++            self.look_turn(
++                f64::from(delta[0]) * SWIPE_TURN,
++                f64::from(delta[1]) * aspect * SWIPE_TURN,
++            );
 +        }
 +    }
 +
