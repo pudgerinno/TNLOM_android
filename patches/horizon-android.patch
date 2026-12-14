@@ -213,6 +213,196 @@ index 1c2d9ae6fc..78479922ae 100644
      keyboard::{KeyCode, PhysicalKey},
      window::{CursorGrabMode, Window, WindowId},
  };
+diff --git a/crates/horizon-client/src/game/interface/pad/mod.rs b/crates/horizon-client/src/game/interface/pad/mod.rs
+index 59ea567278..8d67761023 100644
+--- a/crates/horizon-client/src/game/interface/pad/mod.rs
++++ b/crates/horizon-client/src/game/interface/pad/mod.rs
+@@ -62,6 +62,8 @@ fn style_named(name: &str) -> Result<GlyphStyle> {
+ /// The controllers and the state the game last acted on.
+ #[derive(Default)]
+ pub(super) struct Pads {
++    /// The on-screen controls (Android).
++    pub(super) touch: TouchPad,
+     /// Splitscreen: this player's pad, read by `PadRouter` for every game, instead of the pads.
+     pub(super) feed: Option<PadState>,
+     /// The pad behind `feed`.
+@@ -145,6 +147,25 @@ pub(super) struct Pads {
+     pub(super) guide_shown: Vec<guide::Shown>,
+ }
+ 
++/// `TouchControls` as this port sets them up.
++pub(super) struct TouchPad(pub(super) horizon_client_render::touch::TouchControls);
++impl Default for TouchPad {
++    fn default() -> Self {
++        Self(super::touch_input::controls())
++    }
++}
++impl std::ops::Deref for TouchPad {
++    type Target = horizon_client_render::touch::TouchControls;
++    fn deref(&self) -> &Self::Target {
++        &self.0
++    }
++}
++impl std::ops::DerefMut for TouchPad {
++    fn deref_mut(&mut self) -> &mut Self::Target {
++        &mut self.0
++    }
++}
++
+ #[derive(Clone, Copy, PartialEq, Eq)]
+ struct Context {
+     screen: u64,
+@@ -408,7 +429,9 @@ impl Game<'_> {
+         // A registered input source drives in the pad modules' place: they read no pad and act on
+         // nothing, as when controllers are off, so a pad's events can't disagree with what the
+         // source answers.
+-        if !self.settings.controller.enabled || self.input_source.is_some() {
++        if (!self.settings.controller.enabled && !cfg!(target_os = "android"))
++            || self.input_source.is_some()
++        {
+             self.pad_output_off();
+             self.pad_cancel_inputs(event_loop);
+             // The radial menu closed with the pad: its overlay fades out, as for a cancel.
+@@ -439,6 +462,7 @@ impl Game<'_> {
+         } else {
+             hardware
+         };
++        let hardware = hardware.merge(&self.touch_state());
+         // A person's pad, for `input-log` and the repro recording; the virtual
+         // pad is an agent's `pad` line and is recorded as that.
+         let hardware_edges = self.pad.hardware_edges(hardware);
+@@ -549,6 +573,16 @@ impl Game<'_> {
+         self.pad_menu_frame(event_loop);
+     }
+ 
++    /// Android's back gesture, sent on as a controller button.
++    pub(in crate::game) fn touch_back(
++        &mut self,
++        event_loop: &dyn EventLoopCtl,
++        button: Button,
++        down: bool,
++    ) {
++        self.pad_edge(event_loop, button, down);
++    }
++
+     fn pad_edge(&mut self, event_loop: &dyn EventLoopCtl, button: Button, down: bool) {
+         let ticking = self.title.is_none() && self.screen == Screen::Playing && !self.pause;
+         if down {
+diff --git a/crates/horizon-client/src/game/interface/pad/radial_play.rs b/crates/horizon-client/src/game/interface/pad/radial_play.rs
+index 3d4e512637..22a81258b7 100644
+--- a/crates/horizon-client/src/game/interface/pad/radial_play.rs
++++ b/crates/horizon-client/src/game/interface/pad/radial_play.rs
+@@ -469,6 +469,7 @@ impl Game<'_> {
+     /// What the pad draws over the HUD, last: the radial menu, then the pad's cursor or focus
+     /// highlight and the on-screen keyboard over everything else (`draw_pad_cursor`).
+     pub(in crate::game) fn draw_pad_over_hud(&self, batch: &mut horizon_client::hud::HudBatch) {
++        self.draw_touch(batch);
+         self.draw_pad_radial(batch);
+         self.draw_pad_cursor(batch);
+     }
+diff --git a/crates/horizon-client/src/game/interface/touch_input.rs b/crates/horizon-client/src/game/interface/touch_input.rs
+new file mode 100644
+index 0000000000..fe93a10d55
+--- /dev/null
++++ b/crates/horizon-client/src/game/interface/touch_input.rs
+@@ -0,0 +1,97 @@
++//! On-screen controls on Android: fingers drive `TouchControls`, whose state joins the
++//! controller path. Attack and use act on the crosshair.
++use super::*;
++use horizon_client_render::gamepad::PadState;
++use horizon_client_render::touch::{self, Control, TouchControls, layout};
++use winit::event::{Touch, TouchPhase};
++
++/// A new set of controls, without the buttons this port does not wire up yet.
++pub(in crate::game) fn controls() -> TouchControls {
++    let mut touch = TouchControls::default();
++    touch.force_crosshair = true;
++    for control in [
++        Control::Chat,
++        Control::Settings,
++        Control::Debug,
++        Control::Perspective,
++        Control::Offhand,
++    ] {
++        touch.settings.button_visibility[control as usize] = layout::HIDDEN;
++    }
++    touch
++}
++
++impl Game<'_> {
++    /// Whether fingers play the game now, not a menu.
++    pub(in crate::game) fn touch_playing(&self) -> bool {
++        cfg!(target_os = "android")
++            && self.title.is_none()
++            && self.screen == Screen::Playing
++            && !self.pause
++    }
++
++    fn touch_size(&self) -> Option<(u32, u32)> {
++        self.renderer
++            .as_ref()
++            .map(|r| (r.config.width.max(1), r.config.height.max(1)))
++    }
++
++    /// One finger event while playing: a hotbar slot, a control, or a camera drag.
++    pub(in crate::game) fn touch_play(&mut self, finger: &Touch) {
++        let Some((width, height)) = self.touch_size() else {
++            return;
++        };
++        self.pad.touch.viewport(width, height);
++        self.captured = true;
++        self.last_input = Instant::now();
++        let started = finger.phase == TouchPhase::Started;
++        let ended = matches!(finger.phase, TouchPhase::Ended | TouchPhase::Cancelled);
++        if started {
++            let size = [width, height];
++            let scale = HudBatch::new(size, self.settings.gui_scale_inputs()).scale;
++            let slot = touch::hotbar_slot(
++                width as f32 / scale,
++                height as f32 / scale,
++                [
++                    finger.location.x as f32 / scale,
++                    finger.location.y as f32 / scale,
++                ],
++            );
++            if let Some(slot) = slot {
++                self.selected = slot;
++                self.pad.touch.ignore(finger.id);
++                return;
++            }
++        }
++        let point = [
++            finger.location.x as f32 / width as f32,
++            finger.location.y as f32 / height as f32,
++        ];
++        let delta = self.pad.touch.update(finger.id, point, started, ended);
++        if delta != [0.0; 2] {
++            let [x, y] = touch::camera_delta(delta, width, height, &self.pad.touch.settings);
++            self.mouse
++                .on_move(0.0, 0.0, f64::from(x), f64::from(y), true, true);
++        }
++    }
++
++    /// The controller state the fingers hold this poll; lets go of everything outside play.
++    pub(in crate::game) fn touch_state(&mut self) -> PadState {
++        if !self.touch_playing() {
++            self.pad.touch.clear();
++            return PadState::default();
++        }
++        let mut state = self.pad.touch.poll_state();
++        // A short tap places or uses once; a held finger mines (see `poll_state`).
++        if self.pad.touch.take_tap().is_some() {
++            state.triggers[0] = 1.0;
++        }
++        state
++    }
++
++    pub(in crate::game) fn draw_touch(&self, batch: &mut HudBatch) {
++        if self.touch_playing() {
++            self.pad.touch.draw(batch, &self.gui.atlas);
++        }
++    }
++}
 diff --git a/crates/horizon-client/src/game/runtime/loading_screen.rs b/crates/horizon-client/src/game/runtime/loading_screen.rs
 index 81d368e53d..f301f813aa 100644
 --- a/crates/horizon-client/src/game/runtime/loading_screen.rs
@@ -253,19 +443,40 @@ index 1bd52bc748..86e0e455ca 100644
      match &mut app {
          // Ready: splitscreen around P1's game.
 diff --git a/crates/horizon-client/src/game/runtime/window_handler.rs b/crates/horizon-client/src/game/runtime/window_handler.rs
-index e230325f5b..606dab3040 100644
+index e230325f5b..68bf5ad793 100644
 --- a/crates/horizon-client/src/game/runtime/window_handler.rs
 +++ b/crates/horizon-client/src/game/runtime/window_handler.rs
-@@ -642,6 +642,14 @@ impl ApplicationHandler for Game<'_> {
+@@ -642,6 +642,35 @@ impl ApplicationHandler for Game<'_> {
          self.previous = Instant::now();
      }
      fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
 +        // Phase-1 touch input: a single finger acts as the mouse (menus, taps).
 +        // Full on-screen controls come from `horizon_client_render::touch`.
 +        if let WindowEvent::Touch(touch) = &event {
++            if self.touch_playing() {
++                self.touch_play(touch);
++                return;
++            }
 +            for event in crate::platform_loop::touch_as_mouse(touch) {
 +                self.window_event(event_loop, id, event);
 +            }
++            return;
++        }
++        if cfg!(target_os = "android")
++            && let WindowEvent::KeyboardInput { event, .. } = &event
++            && matches!(
++                event.logical_key,
++                winit::keyboard::Key::Named(
++                    winit::keyboard::NamedKey::BrowserBack | winit::keyboard::NamedKey::GoBack
++                )
++            )
++        {
++            let button = if self.touch_playing() {
++                horizon_client::gamepad::Button::Start
++            } else {
++                horizon_client::gamepad::Button::East
++            };
++            self.touch_back(event_loop, button, event.state.is_pressed());
 +            return;
 +        }
          let key = if self.window.as_ref().is_some_and(|w| w.id() == id)
