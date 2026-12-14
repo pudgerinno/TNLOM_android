@@ -21,6 +21,16 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
+import android.content.SharedPreferences;
+import android.content.res.Configuration;
+import android.graphics.Typeface;
+import android.graphics.drawable.Drawable;
+import android.graphics.drawable.LayerDrawable;
+import android.text.InputFilter;
+import android.text.InputType;
+import android.view.Gravity;
+import android.widget.EditText;
+import android.widget.HorizontalScrollView;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
@@ -31,96 +41,422 @@ import java.nio.charset.StandardCharsets;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
-/** Start screen: storage access, importing the prepared resources, the log, and starting the game. */
+/** Start screen in the look of the desktop TNLOM: pages for the game, mods, profile, settings, log. */
 public class LauncherActivity extends Activity {
     private static final String VERSION = "26.3";
     private static final int PICK_ZIP = 1;
     private static final int PICK_MOD = 2;
-    private static final int BACKGROUND = 0xFF0E0F14, CARD = 0xFF191A22, TEXT = 0xFFEDEDF2;
-    private static final int MUTED = 0xFF8B8C96, ACCENT = 0xFF9B87FF, READY = 0xFF59D98E;
+    private static final int HOME = 0, MODS = 1, PROFILE = 2, SETTINGS = 3, LOG = 4;
+    private static final String[] PAGES = {"Horizon", "Моды", "Профиль", "Настройки", "Журнал"};
+
+    /* The desktop launcher's themes: background, sidebar, card, card border, button border,
+       accent, second accent, banner top, banner bottom. */
+    private static final String[] THEMES = {"Aurora", "AMOLED", "Ember", "Cyber"};
+    private static final int[][] COLORS = {
+        {0xFF08080D, 0xFF0D0D15, 0xFF131320, 0xFF1F1F2E, 0xFF26263A, 0xFF7C6CFF, 0xFFA855F7, 0xFF2D2186, 0xFF0C0B1D},
+        {0xFF000000, 0xFF050508, 0xFF0B0B10, 0xFF17171F, 0xFF1F1F2A, 0xFF7C6CFF, 0xFFA855F7, 0xFF1C1456, 0xFF000000},
+        {0xFF0D0807, 0xFF15100E, 0xFF201614, 0xFF2F211D, 0xFF3A2823, 0xFFFF7A45, 0xFFEF4444, 0xFF86341F, 0xFF1D0C09},
+        {0xFF05090C, 0xFF081015, 0xFF0C1820, 0xFF15242E, 0xFF1B2F3B, 0xFF00F0FF, 0xFF3B82F6, 0xFF0A4A63, 0xFF07151D},
+    };
+    private static final int TEXT = 0xFFECEBF5, MUTED = 0xFF7B7B92, OK = 0xFF34D399;
+    private static final int WARN = 0xFFFBBF24, BAD = 0xFFF87171;
 
     private final File shared = new File(Environment.getExternalStorageDirectory(), "Horizon");
-    private TextView status;
-    private TextView log;
-    private Button access, pick, play;
+    private SharedPreferences prefs;
+    private int[] c;
+    private int page;
+    private LinearLayout nav, content;
+    private ScrollView scroll;
+    private TextView status, log;
     private volatile boolean importing;
+    private boolean errorsOnly;
 
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
-        LinearLayout column = new LinearLayout(this);
-        column.setOrientation(LinearLayout.VERTICAL);
-        column.setPadding(dp(24), dp(24), dp(24), dp(24));
-        column.addView(text("MINECRAFT " + VERSION, 12, MUTED));
-        column.addView(text("Horizon", 40, TEXT));
+        prefs = getSharedPreferences("launcher", MODE_PRIVATE);
+        c = COLORS[Math.min(prefs.getInt("theme", 0), COLORS.length - 1)];
+        page = state == null ? HOME : state.getInt("page", HOME);
+        // Arguments written by hand before this screen existed are kept as the extra ones.
+        if (!prefs.contains("extra") && hasAccess()) {
+            String old = readArgs();
+            if (!old.isEmpty()) prefs.edit().putString("extra", old).apply();
+        }
 
-        status = text("", 15, MUTED);
-        status.setPadding(0, dp(4), 0, dp(12));
-        column.addView(status);
-        play = button(column, "Играть", v -> startActivity(new Intent(this, MainActivity.class)));
-        paint(play, ACCENT, BACKGROUND);
-        access = button(column, "Дать доступ к файлам", v -> requestAccess());
-        pick = button(column, "Импортировать Horizon-" + VERSION + ".zip", v -> pickZip());
-        button(column, "Добавить мод (.hmod)", v -> pickMod());
-        button(column, "Проверить Java", v -> checkJava());
-        button(column, "Показать лог", v -> log.setText(tail()));
-        button(column, "Скопировать лог", v -> getSystemService(ClipboardManager.class)
-                .setPrimaryClip(ClipData.newPlainText("log", tail())));
-        log = text("", 12, MUTED);
-        log.setTextIsSelectable(true);
-        column.addView(log);
+        boolean wide = getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(wide ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+        root.setFitsSystemWindows(true);
+        root.setBackgroundColor(c[0]);
 
-        ScrollView scroll = new ScrollView(this);
-        scroll.setFitsSystemWindows(true);
-        scroll.addView(column);
-        scroll.setBackgroundColor(BACKGROUND);
-        getWindow().setStatusBarColor(BACKGROUND);
-        getWindow().setNavigationBarColor(BACKGROUND);
-        setContentView(scroll);
+        nav = new LinearLayout(this);
+        nav.setOrientation(wide ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
+        nav.setPadding(dp(10), dp(10), dp(10), dp(10));
+        View bar;
+        if (wide) {
+            ScrollView side = new ScrollView(this);
+            side.addView(nav);
+            bar = side;
+        } else {
+            HorizontalScrollView top = new HorizontalScrollView(this);
+            top.setHorizontalScrollBarEnabled(false);
+            top.addView(nav);
+            bar = top;
+        }
+        bar.setBackgroundColor(c[1]);
+        root.addView(bar, wide
+                ? new LinearLayout.LayoutParams(dp(170), LinearLayout.LayoutParams.MATCH_PARENT)
+                : new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(dp(16), dp(16), dp(16), dp(24));
+        scroll = new ScrollView(this);
+        scroll.addView(content);
+        root.addView(scroll, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.MATCH_PARENT));
+
+        getWindow().setStatusBarColor(c[1]);
+        getWindow().setNavigationBarColor(c[0]);
+        setContentView(root);
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle state) {
+        super.onSaveInstanceState(state);
+        state.putInt("page", page);
     }
 
     @Override
     protected void onResume() {
         super.onResume();
-        refresh();
+        show(page);
     }
 
     @Override
     public void onRequestPermissionsResult(int code, String[] names, int[] results) {
-        refresh();
+        show(page);
     }
 
-    private Button button(LinearLayout parent, String text, View.OnClickListener action) {
-        Button b = new Button(this);
-        b.setText(text);
-        b.setAllCaps(false);
-        b.setOnClickListener(action);
-        paint(b, CARD, TEXT);
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(52));
-        params.topMargin = dp(8);
-        parent.addView(b, params);
-        return b;
+    private void show(int next) {
+        if (page != next) scroll.scrollTo(0, 0);
+        page = next;
+        nav.removeAllViews();
+        boolean wide = nav.getOrientation() == LinearLayout.VERTICAL;
+        if (wide) nav.addView(text("TNLOM", 20, TEXT, true));
+        for (int i = 0; i < PAGES.length; i++) {
+            int target = i;
+            Button item = new Button(this);
+            item.setText(PAGES[i]);
+            item.setAllCaps(false);
+            item.setTextColor(i == page ? TEXT : MUTED);
+            item.setBackground(shape(i == page ? (c[5] & 0x00FFFFFF) | 0x33000000 : 0,
+                    i == page ? c[5] : 0, 12));
+            item.setOnClickListener(v -> show(target));
+            if (wide) item.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                    wide ? LinearLayout.LayoutParams.MATCH_PARENT : LinearLayout.LayoutParams.WRAP_CONTENT,
+                    dp(44));
+            params.setMargins(0, dp(4), wide ? 0 : dp(4), 0);
+            nav.addView(item, params);
+        }
+        content.removeAllViews();
+        status = null;
+        log = null;
+        switch (page) {
+            case MODS: modsPage(); break;
+            case PROFILE: profilePage(); break;
+            case SETTINGS: settingsPage(); break;
+            case LOG: logPage(); break;
+            default: homePage();
+        }
+    }
+
+    private void homePage() {
+        LinearLayout hero = new LinearLayout(this);
+        hero.setOrientation(LinearLayout.VERTICAL);
+        hero.setPadding(dp(20), dp(20), dp(20), dp(20));
+        hero.setBackground(banner());
+        hero.addView(text("MINECRAFT НА RUST", 11, 0xFFB9AEFF, true));
+        hero.addView(text("Horizon", 36, 0xFFFFFFFF, true));
+        hero.addView(text("Нативный клиент " + VERSION + " на Vulkan", 13, 0xFFC9C4EE, false));
+        add(content, hero, LinearLayout.LayoutParams.WRAP_CONTENT, 0);
+
+        boolean allowed = hasAccess();
+        boolean ready = allowed && new File(shared, VERSION + "/horizon-resources.json").isFile();
+        LinearLayout who = card();
+        who.addView(text(nick().isEmpty() ? "Player" : nick(), 18, TEXT, true));
+        String server = prefs.getString("server", "");
+        who.addView(text("Версия " + VERSION + (server.isEmpty() ? "" : " · сервер " + server), 13, MUTED, false));
+
+        LinearLayout state = card();
+        status = text(importing ? "Распаковываю..." : !allowed ? "Нужен доступ ко всем файлам."
+                : ready ? "Всё готово к запуску." : "Нет ресурсов: импортируй Horizon-" + VERSION + ".zip.",
+                14, ready && !importing ? OK : WARN, false);
+        state.addView(status);
+
+        Button play = button(content, "ИГРАТЬ", v -> play());
+        play.setTextSize(18);
+        play.setTypeface(Typeface.DEFAULT_BOLD);
+        GradientDrawable fill = new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
+                new int[] {c[5], c[6]});
+        fill.setCornerRadius(dp(16));
+        play.setBackground(fill);
+        enable(play, ready && !importing);
+
+        if (!allowed) button(content, "Дать доступ к файлам", v -> requestAccess());
+        enable(button(content, "Импортировать ресурсы (.zip)", v -> pickZip()), allowed && !importing);
+    }
+
+    private void modsPage() {
+        title("Моды Horizon");
+        note("Каталог встроен в игру: Options → Mods → Browse mods. Здесь можно добавить свой .hmod "
+                + "и удалить установленные. Моды .jar (Fabric, Forge) не работают.");
+        button(content, "Добавить мод (.hmod)", v -> pickMod());
+        File[] files = modsDir().listFiles();
+        int shown = 0;
+        if (files != null) {
+            java.util.Arrays.sort(files);
+            for (File mod : files) {
+                // The game keeps its own bookkeeping files next to the packages.
+                if (!mod.isDirectory() && !mod.getName().endsWith(".hmod")) continue;
+                shown++;
+                LinearLayout row = card();
+                row.addView(text(mod.getName(), 15, TEXT, true));
+                Button remove = button(row, "Удалить", v -> new android.app.AlertDialog.Builder(this)
+                        .setMessage("Удалить " + mod.getName() + "?")
+                        .setPositiveButton("Удалить", (d, w) -> {
+                            delete(mod);
+                            show(MODS);
+                        })
+                        .setNegativeButton("Отмена", null)
+                        .show());
+                remove.setTextColor(BAD);
+            }
+        }
+        if (shown == 0) note("Пока ни одного мода.");
+    }
+
+    private void profilePage() {
+        title("Профиль");
+        note("Офлайн-ник: латиница, цифры и _, до 16 символов.");
+        EditText name = field("Player", nick(), InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        name.setFilters(new InputFilter[] {new InputFilter.LengthFilter(16)});
+        button(content, "Сохранить", v -> {
+            String value = name.getText().toString().trim();
+            if (!value.matches("[A-Za-z0-9_]{0,16}")) {
+                toast("Только латиница, цифры и _");
+                return;
+            }
+            prefs.edit().putString("nick", value).apply();
+            toast("Ник сохранён");
+        });
+    }
+
+    private void settingsPage() {
+        title("Настройки");
+        note("Дальность прорисовки, 2–128 чанков. Пусто — как в настройках игры.");
+        EditText distance = field("12", prefs.getString("distance", ""), InputType.TYPE_CLASS_NUMBER);
+        note("Сервер для быстрого входа. Пусто — главное меню.");
+        EditText server = field("example.com:25565", prefs.getString("server", ""),
+                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        note("Дополнительные аргументы запуска.");
+        EditText extra = field("--no-pause", prefs.getString("extra", ""),
+                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        button(content, "Сохранить", v -> {
+            String chunks = distance.getText().toString().trim();
+            if (!chunks.isEmpty() && (chunks.length() > 3 || Integer.parseInt(chunks) < 2
+                    || Integer.parseInt(chunks) > 128)) {
+                toast("Дальность: от 2 до 128");
+                return;
+            }
+            prefs.edit().putString("distance", chunks)
+                    .putString("server", server.getText().toString().trim().replaceAll("\\s", ""))
+                    .putString("extra", extra.getText().toString().replaceAll("\\s+", " ").trim())
+                    .apply();
+            toast("Сохранено");
+        });
+
+        title("Тема");
+        int theme = prefs.getInt("theme", 0);
+        for (int i = 0; i < THEMES.length; i++) {
+            int chosen = i;
+            Button b = button(content, (i == theme ? "● " : "") + THEMES[i], v -> {
+                prefs.edit().putInt("theme", chosen).apply();
+                recreate();
+            });
+            b.setTextColor(COLORS[i][5]);
+        }
+
+        title("Для разработчика");
+        button(content, "Проверить Java", v -> checkJava());
+        log = text("", 12, MUTED, false);
+        log.setTextIsSelectable(true);
+        content.addView(log);
+    }
+
+    private void logPage() {
+        title("Журнал");
+        button(content, "Обновить", v -> show(LOG));
+        button(content, errorsOnly ? "Показать всё" : "Только ошибки и предупреждения", v -> {
+            errorsOnly = !errorsOnly;
+            show(LOG);
+        });
+        button(content, "Скопировать", v -> {
+            getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("log", tail()));
+            toast("Лог скопирован");
+        });
+        String text = tail();
+        if (errorsOnly) {
+            StringBuilder kept = new StringBuilder();
+            for (String line : text.split("\n")) {
+                String low = line.toLowerCase(java.util.Locale.ROOT);
+                if (low.contains("error") || low.contains("warn") || low.contains("panic")
+                        || low.contains("fatal")) kept.append(line).append('\n');
+            }
+            text = kept.length() == 0 ? "Ошибок в конце лога нет." : kept.toString();
+        }
+        TextView view = text(text, 11, MUTED, false);
+        view.setTypeface(Typeface.MONOSPACE);
+        view.setTextIsSelectable(true);
+        LinearLayout box = card();
+        box.addView(view);
+    }
+
+    /** Writes the settings where the game reads them, then starts it. */
+    private void play() {
+        StringBuilder args = new StringBuilder();
+        if (!nick().isEmpty()) args.append("--name ").append(nick()).append(' ');
+        String distance = prefs.getString("distance", "");
+        if (!distance.isEmpty()) args.append("--render-distance ").append(distance).append(' ');
+        String server = prefs.getString("server", "");
+        if (!server.isEmpty()) args.append("--server ").append(server).append(' ');
+        args.append(prefs.getString("extra", ""));
+        shared.mkdirs();
+        try (OutputStream out = new FileOutputStream(new File(shared, "args.txt"))) {
+            out.write((args.toString().trim() + "\n").getBytes(StandardCharsets.UTF_8));
+        } catch (IOException e) {
+            toast("Не удалось сохранить настройки: " + e.getMessage());
+            return;
+        }
+        startActivity(new Intent(this, MainActivity.class));
+    }
+
+    private String readArgs() {
+        try (java.io.BufferedReader in = new java.io.BufferedReader(new java.io.InputStreamReader(
+                new java.io.FileInputStream(new File(shared, "args.txt")), StandardCharsets.UTF_8))) {
+            String line = in.readLine();
+            return line == null ? "" : line.trim();
+        } catch (IOException e) {
+            return "";
+        }
+    }
+
+    private String nick() {
+        return prefs.getString("nick", "");
+    }
+
+    /** Where the game looks for packages: its game dir, not the app's files dir itself. */
+    private File modsDir() {
+        return new File(getFilesDir(), "game/horizon-mods");
+    }
+
+    private EditText field(String hint, String value, int type) {
+        EditText field = new EditText(this);
+        field.setHint(hint);
+        field.setInputType(type);
+        field.setText(value);
+        field.setTextColor(TEXT);
+        field.setHintTextColor(MUTED);
+        field.setTextSize(15);
+        field.setPadding(dp(14), dp(12), dp(14), dp(12));
+        field.setBackground(shape(c[2], c[4], 12));
+        add(content, field, LinearLayout.LayoutParams.WRAP_CONTENT, 6);
+        return field;
+    }
+
+    private void toast(String message) {
+        android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_LONG).show();
     }
 
     private int dp(int value) {
         return (int) (value * getResources().getDisplayMetrics().density);
     }
 
-    private TextView text(String value, int size, int color) {
+    private TextView text(String value, int size, int color, boolean bold) {
         TextView view = new TextView(this);
         view.setText(value);
         view.setTextSize(size);
         view.setTextColor(color);
+        if (bold) view.setTypeface(Typeface.DEFAULT_BOLD);
         return view;
     }
 
-    private void paint(Button button, int fill, int color) {
+    private void title(String value) {
+        add(content, text(value, 22, TEXT, true), LinearLayout.LayoutParams.WRAP_CONTENT, 8);
+    }
+
+    private void note(String value) {
+        add(content, text(value, 13, MUTED, false), LinearLayout.LayoutParams.WRAP_CONTENT, 10);
+    }
+
+    private void add(LinearLayout parent, View view, int height, int top) {
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, height);
+        params.topMargin = dp(top);
+        parent.addView(view, params);
+    }
+
+    private GradientDrawable shape(int fill, int border, int radius) {
         GradientDrawable shape = new GradientDrawable();
         shape.setColor(fill);
-        shape.setCornerRadius(dp(26));
-        button.setBackground(shape);
-        button.setTextColor(color);
+        shape.setCornerRadius(dp(radius));
+        if (border != 0) shape.setStroke(dp(1), border);
+        return shape;
+    }
+
+    /** The banner: the theme's gradient with a pink glow in one corner and a blue one in the other. */
+    private Drawable banner() {
+        GradientDrawable base = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                new int[] {c[7], c[8]});
+        base.setCornerRadius(dp(20));
+        return new LayerDrawable(new Drawable[] {base, glow(0x66EC4899, 0.95f, 0.1f), glow(0x5538BDF8, 0.55f, 1f)});
+    }
+
+    private GradientDrawable glow(int color, float x, float y) {
+        GradientDrawable glow = new GradientDrawable();
+        glow.setCornerRadius(dp(20));
+        glow.setGradientType(GradientDrawable.RADIAL_GRADIENT);
+        glow.setGradientCenter(x, y);
+        glow.setGradientRadius(dp(160));
+        glow.setColors(new int[] {color, color & 0x00FFFFFF});
+        return glow;
+    }
+
+    private LinearLayout card() {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(16), dp(14), dp(16), dp(14));
+        card.setBackground(shape(c[2], c[3], 16));
+        add(content, card, LinearLayout.LayoutParams.WRAP_CONTENT, 10);
+        return card;
+    }
+
+    private Button button(LinearLayout parent, String text, View.OnClickListener action) {
+        Button b = new Button(this);
+        b.setText(text);
+        b.setAllCaps(false);
+        b.setTextColor(TEXT);
+        b.setOnClickListener(action);
+        b.setBackground(shape(c[2], c[4], 14));
+        add(parent, b, dp(52), 8);
+        return b;
+    }
+
+    private static void enable(View view, boolean on) {
+        view.setEnabled(on);
+        view.setAlpha(on ? 1f : 0.4f);
     }
 
     private boolean hasAccess() {
@@ -136,21 +472,6 @@ public class LauncherActivity extends Activity {
         } else {
             requestPermissions(new String[] {Manifest.permission.WRITE_EXTERNAL_STORAGE}, 0);
         }
-    }
-
-    private void refresh() {
-        boolean allowed = hasAccess();
-        boolean ready = allowed && new File(shared, VERSION + "/horizon-resources.json").isFile();
-        access.setVisibility(allowed ? View.GONE : View.VISIBLE);
-        pick.setEnabled(allowed && !importing);
-        status.setTextColor(ready ? READY : MUTED);
-        play.setAlpha(ready && !importing ? 1f : 0.4f);
-        pick.setAlpha(allowed && !importing ? 1f : 0.4f);
-        play.setEnabled(ready && !importing);
-        if (importing) return;
-        status.setText(!allowed ? "Нужен доступ ко всем файлам."
-                : ready ? "Ресурсы " + VERSION + " на месте."
-                : "Ресурсов нет. Запусти prepare_on_phone.py в Termux или импортируй Horizon-" + VERSION + ".zip.");
     }
 
     private void pickZip() {
@@ -175,21 +496,22 @@ public class LauncherActivity extends Activity {
             if (cursor != null && cursor.moveToFirst()) name = cursor.getString(0);
         }
         if (name == null || !name.endsWith(".hmod") || name.contains("/")) {
-            status.setText("Нужен файл с расширением .hmod");
+            toast("Нужен файл с расширением .hmod");
             return;
         }
-        File mods = new File(getFilesDir(), "horizon-mods");
+        File mods = modsDir();
         if (!mods.isDirectory() && !mods.mkdirs()) {
-            status.setText("Не удалось создать папку модов");
+            toast("Не удалось создать папку модов");
             return;
         }
         byte[] buffer = new byte[1 << 16];
         try (InputStream in = getContentResolver().openInputStream(uri);
              OutputStream out = new FileOutputStream(new File(mods, name))) {
             for (int n; (n = in.read(buffer)) > 0; ) out.write(buffer, 0, n);
-            status.setText("Мод " + name + " добавлен. Включи его в игре в меню модов.");
+            show(MODS);
+            toast("Мод " + name + " добавлен. Включи его в игре: Options → Mods.");
         } catch (IOException e) {
-            status.setText("Не удалось добавить мод: " + e.getMessage());
+            toast("Не удалось добавить мод: " + e.getMessage());
         }
     }
 
@@ -202,8 +524,9 @@ public class LauncherActivity extends Activity {
         if (request != PICK_ZIP || result != RESULT_OK || data == null) return;
         Uri uri = data.getData();
         importing = true;
+        setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LOCKED);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        refresh();
+        show(HOME);
         status.setText("Распаковываю...");
         new Thread(() -> {
             String error = null;
@@ -215,9 +538,10 @@ public class LauncherActivity extends Activity {
             String failed = error;
             runOnUiThread(() -> {
                 importing = false;
+                setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
                 getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-                refresh();
-                if (failed != null) status.setText("Импорт не удался: " + failed);
+                show(page);
+                if (failed != null) toast("Импорт не удался: " + failed);
             });
         }).start();
     }
@@ -242,7 +566,9 @@ public class LauncherActivity extends Activity {
                 }
                 if (++count % 250 == 0) {
                     int done = count;
-                    runOnUiThread(() -> status.setText("Распаковываю: " + done + " файлов"));
+                    runOnUiThread(() -> {
+                        if (status != null) status.setText("Распаковываю: " + done + " файлов");
+                    });
                 }
             }
         }
