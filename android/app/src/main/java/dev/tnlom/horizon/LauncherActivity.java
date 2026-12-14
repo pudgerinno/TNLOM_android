@@ -6,11 +6,13 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.database.Cursor;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.provider.OpenableColumns;
 import android.provider.Settings;
 import android.view.View;
 import android.view.WindowManager;
@@ -33,6 +35,7 @@ import java.util.zip.ZipInputStream;
 public class LauncherActivity extends Activity {
     private static final String VERSION = "26.3";
     private static final int PICK_ZIP = 1;
+    private static final int PICK_MOD = 2;
     private static final int BACKGROUND = 0xFF0E0F14, CARD = 0xFF191A22, TEXT = 0xFFEDEDF2;
     private static final int MUTED = 0xFF8B8C96, ACCENT = 0xFF9B87FF, READY = 0xFF59D98E;
 
@@ -58,6 +61,7 @@ public class LauncherActivity extends Activity {
         paint(play, ACCENT, BACKGROUND);
         access = button(column, "Дать доступ к файлам", v -> requestAccess());
         pick = button(column, "Импортировать Horizon-" + VERSION + ".zip", v -> pickZip());
+        button(column, "Добавить мод (.hmod)", v -> pickMod());
         button(column, "Проверить Java", v -> checkJava());
         button(column, "Показать лог", v -> log.setText(tail()));
         button(column, "Скопировать лог", v -> getSystemService(ClipboardManager.class)
@@ -156,8 +160,45 @@ public class LauncherActivity extends Activity {
         startActivityForResult(intent, PICK_ZIP);
     }
 
+    private void pickMod() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        startActivityForResult(intent, PICK_MOD);
+    }
+
+    /** Copies a package into the game's mods folder; the game's Mods screen turns it on. */
+    private void addMod(Uri uri) {
+        String name = null;
+        try (Cursor cursor = getContentResolver().query(
+                uri, new String[] {OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+            if (cursor != null && cursor.moveToFirst()) name = cursor.getString(0);
+        }
+        if (name == null || !name.endsWith(".hmod") || name.contains("/")) {
+            status.setText("Нужен файл с расширением .hmod");
+            return;
+        }
+        File mods = new File(getFilesDir(), "horizon-mods");
+        if (!mods.isDirectory() && !mods.mkdirs()) {
+            status.setText("Не удалось создать папку модов");
+            return;
+        }
+        byte[] buffer = new byte[1 << 16];
+        try (InputStream in = getContentResolver().openInputStream(uri);
+             OutputStream out = new FileOutputStream(new File(mods, name))) {
+            for (int n; (n = in.read(buffer)) > 0; ) out.write(buffer, 0, n);
+            status.setText("Мод " + name + " добавлен. Включи его в игре в меню модов.");
+        } catch (IOException e) {
+            status.setText("Не удалось добавить мод: " + e.getMessage());
+        }
+    }
+
     @Override
     protected void onActivityResult(int request, int result, Intent data) {
+        if (request == PICK_MOD && result == RESULT_OK && data != null) {
+            addMod(data.getData());
+            return;
+        }
         if (request != PICK_ZIP || result != RESULT_OK || data == null) return;
         Uri uri = data.getData();
         importing = true;
