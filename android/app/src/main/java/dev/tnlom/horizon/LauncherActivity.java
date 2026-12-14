@@ -31,6 +31,17 @@ import android.text.InputType;
 import android.view.Gravity;
 import android.widget.EditText;
 import android.widget.HorizontalScrollView;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.widget.ImageView;
+import java.io.ByteArrayOutputStream;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
@@ -46,8 +57,8 @@ public class LauncherActivity extends Activity {
     private static final String VERSION = "26.3";
     private static final int PICK_ZIP = 1;
     private static final int PICK_MOD = 2;
-    private static final int HOME = 0, MODS = 1, PROFILE = 2, SETTINGS = 3, LOG = 4;
-    private static final String[] PAGES = {"Horizon", "Моды", "Профиль", "Настройки", "Журнал"};
+    private static final int HOME = 0, MODS = 1, PROFILE = 2, SETTINGS = 3, LOG = 4, CATALOG = 5;
+    private static final String[] PAGES = {"Horizon", "Мои моды", "Профиль", "Настройки", "Журнал", "Каталог"};
 
     /* The desktop launcher's themes: background, sidebar, card, card border, button border,
        accent, second accent, banner top, banner bottom. */
@@ -145,7 +156,7 @@ public class LauncherActivity extends Activity {
         nav.removeAllViews();
         boolean wide = nav.getOrientation() == LinearLayout.VERTICAL;
         if (wide) nav.addView(text("TNLOM", 20, TEXT, true));
-        for (int i = 0; i < PAGES.length; i++) {
+        for (int i : new int[] {HOME, CATALOG, MODS, PROFILE, SETTINGS, LOG}) {
             int target = i;
             Button item = new Button(this);
             item.setText(PAGES[i]);
@@ -169,6 +180,7 @@ public class LauncherActivity extends Activity {
             case PROFILE: profilePage(); break;
             case SETTINGS: settingsPage(); break;
             case LOG: logPage(); break;
+            case CATALOG: catalogPage(); break;
             default: homePage();
         }
     }
@@ -206,13 +218,14 @@ public class LauncherActivity extends Activity {
         enable(play, ready && !importing);
 
         if (!allowed) button(content, "Дать доступ к файлам", v -> requestAccess());
+        button(content, "Настроить кнопки на экране",
+                v -> startActivity(new Intent(this, EditorActivity.class)));
         enable(button(content, "Импортировать ресурсы (.zip)", v -> pickZip()), allowed && !importing);
     }
 
     private void modsPage() {
         title("Моды Horizon");
-        note("Каталог встроен в игру: Options → Mods → Browse mods. Здесь можно добавить свой .hmod "
-                + "и удалить установленные. Моды .jar (Fabric, Forge) не работают.");
+        note("Здесь свои .hmod и всё установленное; готовые моды есть в разделе «Каталог». Моды .jar (Fabric, Forge) не работают.");
         button(content, "Добавить мод (.hmod)", v -> pickMod());
         File[] files = modsDir().listFiles();
         int shown = 0;
@@ -228,6 +241,12 @@ public class LauncherActivity extends Activity {
                         .setMessage("Удалить " + mod.getName() + "?")
                         .setPositiveButton("Удалить", (d, w) -> {
                             delete(mod);
+                            try {
+                                Catalog.setEnabled(new File(getFilesDir(), "game"),
+                                        mod.getName().replaceAll("\\.hmod$", ""), null);
+                            } catch (IOException e) {
+                                toast("Не удалось обновить список модов: " + e.getMessage());
+                            }
                             show(MODS);
                         })
                         .setNegativeButton("Отмена", null)
@@ -236,6 +255,192 @@ public class LauncherActivity extends Activity {
             }
         }
         if (shown == 0) note("Пока ни одного мода.");
+    }
+
+    private List<Catalog.Project> catalog;
+    private String query = "", kind = "mod";
+    private boolean byName;
+    private int shown = 20;
+    private boolean loading, downloading;
+    private LinearLayout results;
+    private final Map<String, Bitmap> icons = new HashMap<>();
+    private final ExecutorService network = Executors.newFixedThreadPool(3);
+
+    private void catalogPage() {
+        title("Каталог");
+        note("Официальный реестр horizon-mods. Каждый файл проверяется по SHA-256.");
+        EditText search = field("Поиск: название или автор", query, InputType.TYPE_CLASS_TEXT);
+        button(content, "Найти", v -> {
+            query = search.getText().toString().trim();
+            shown = 20;
+            fill();
+        });
+        String[][] kinds = {{"mod", "Моды"}, {"resourcepack", "Ресурспаки"}, {"shader", "Шейдеры"}, {"", "Всё"}};
+        LinearLayout chips = new LinearLayout(this);
+        for (String[] k : kinds) {
+            Button chip = new Button(this);
+            chip.setText(k[1]);
+            chip.setAllCaps(false);
+            chip.setTextColor(k[0].equals(kind) ? TEXT : MUTED);
+            chip.setBackground(shape(c[2], k[0].equals(kind) ? c[5] : c[3], 12));
+            chip.setOnClickListener(v -> {
+                kind = k[0];
+                shown = 20;
+                show(CATALOG);
+            });
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, dp(44), 1);
+            params.rightMargin = dp(4);
+            chips.addView(chip, params);
+        }
+        add(content, chips, LinearLayout.LayoutParams.WRAP_CONTENT, 8);
+        button(content, byName ? "Порядок: по названию" : "Порядок: популярные", v -> {
+            byName = !byName;
+            show(CATALOG);
+        });
+        results = new LinearLayout(this);
+        results.setOrientation(LinearLayout.VERTICAL);
+        add(content, results, LinearLayout.LayoutParams.WRAP_CONTENT, 0);
+        if (catalog == null) load();
+        fill();
+    }
+
+    private void load() {
+        if (loading) return;
+        loading = true;
+        network.execute(() -> {
+            List<Catalog.Project> found = null;
+            String error = null;
+            try {
+                found = Catalog.fetch(new File(getCacheDir(), "hmod-index.json"));
+            } catch (IOException | org.json.JSONException e) {
+                error = e.getMessage();
+            }
+            List<Catalog.Project> list = found;
+            String failed = error;
+            runOnUiThread(() -> {
+                loading = false;
+                catalog = list;
+                if (page != CATALOG) return;
+                if (failed == null) fill();
+                else toast("Каталог недоступен: " + failed);
+            });
+        });
+    }
+
+    private void fill() {
+        results.removeAllViews();
+        if (catalog == null) {
+            results.addView(text(loading ? "Загружаю каталог..." : "Каталог не загружен.", 14, MUTED, false));
+            return;
+        }
+        List<Catalog.Project> items = new ArrayList<>();
+        String needle = query.toLowerCase(Locale.ROOT);
+        for (Catalog.Project p : catalog) {
+            boolean right = kind.isEmpty() || p.kind.equals(kind) || kind.equals("shader") && p.kind.equals("shaderpack");
+            String hay = (p.id + " " + p.name + " " + p.summary + " " + p.authors).toLowerCase(Locale.ROOT);
+            if (right && hay.contains(needle)) items.add(p);
+        }
+        items.sort(byName ? (a, b) -> a.name.compareToIgnoreCase(b.name)
+                : (a, b) -> Long.compare(b.downloads, a.downloads));
+        if (items.isEmpty()) results.addView(text("Ничего не найдено.", 14, MUTED, false));
+        for (Catalog.Project p : items.subList(0, Math.min(shown, items.size()))) project(p);
+        if (items.size() > shown) {
+            button(results, "Показать ещё", v -> {
+                shown += 20;
+                fill();
+            });
+        }
+    }
+
+    private void project(Catalog.Project p) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(16), dp(14), dp(16), dp(14));
+        box.setBackground(shape(c[2], c[3], 16));
+        add(results, box, LinearLayout.LayoutParams.WRAP_CONTENT, 10);
+        LinearLayout head = new LinearLayout(this);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        ImageView icon = new ImageView(this);
+        LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(dp(44), dp(44));
+        size.rightMargin = dp(12);
+        head.addView(icon, size);
+        icon(p, icon);
+        head.addView(text(p.name, 16, TEXT, true));
+        box.addView(head);
+        box.addView(text(p.summary, 13, MUTED, false));
+        String info = p.kindName() + (p.version == null ? "" : " · v" + p.version)
+                + (p.game == null || p.game.isEmpty() ? "" : " · для " + p.game)
+                + " · " + p.authors + " · скачиваний " + p.downloads;
+        box.addView(text(info, 12, MUTED, false));
+        if (!p.installable()) {
+            box.addView(text(p.bad != null ? p.bad : "На Android не устанавливается", 12, WARN, false));
+            return;
+        }
+        File game = new File(getFilesDir(), "game");
+        File file = new File(new File(game, p.folder()), p.file);
+        boolean installed = file.exists();
+        Button action = button(box, installed ? "Удалить" : "Установить", null);
+        action.setTextColor(installed ? BAD : TEXT);
+        action.setOnClickListener(v -> {
+            if (installed) {
+                delete(file);
+                try {
+                    if (p.kind.equals("mod")) Catalog.setEnabled(game, p.id, null);
+                } catch (IOException e) {
+                    toast("Не удалось обновить список модов: " + e.getMessage());
+                }
+                fill();
+                return;
+            }
+            if (downloading) {
+                toast("Дождись окончания текущей загрузки");
+                return;
+            }
+            downloading = true;
+            action.setText("Скачивание...");
+            enable(action, false);
+            network.execute(() -> {
+                String error = null;
+                try {
+                    Catalog.install(p, game);
+                } catch (IOException e) {
+                    error = e.getMessage();
+                }
+                String failed = error;
+                runOnUiThread(() -> {
+                    downloading = false;
+                    toast(failed == null ? p.name + " установлен" : "Не удалось: " + failed);
+                    if (page == CATALOG) fill();
+                });
+            });
+        });
+    }
+
+    private void icon(Catalog.Project p, ImageView view) {
+        if (icons.containsKey(p.id)) {
+            view.setImageBitmap(icons.get(p.id));
+            return;
+        }
+        if (!p.icon.startsWith("https://")) return;
+        network.execute(() -> {
+            try {
+                ByteArrayOutputStream out = new ByteArrayOutputStream();
+                Catalog.get(p.icon, out, 2L << 20);
+                byte[] bytes = out.toByteArray();
+                BitmapFactory.Options options = new BitmapFactory.Options();
+                options.inJustDecodeBounds = true;
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.length, options);
+                options.inSampleSize = Math.max(1, Math.max(options.outWidth, options.outHeight) / 128);
+                options.inJustDecodeBounds = false;
+                Bitmap bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.length, options);
+                runOnUiThread(() -> {
+                    icons.put(p.id, bitmap);
+                    view.setImageBitmap(bitmap);
+                });
+            } catch (IOException e) {
+                // A missing icon only leaves the place empty.
+            }
+        });
     }
 
     private void profilePage() {
