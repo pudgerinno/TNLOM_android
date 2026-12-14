@@ -1,0 +1,45 @@
+diff -ru /tmp/winit.orig/src/platform/android.rs third_party/winit/src/platform/android.rs
+--- a/src/platform/android.rs	2026-12-14 16:36:13.827059158 +0500
++++ b/src/platform/android.rs	2026-12-14 16:36:13.906053236 +0500
+@@ -75,6 +75,10 @@
+ 
+ use self::activity::{AndroidApp, ConfigurationRef, Rect};
+ 
++/// The last gamepad axes, as `f32` bits: X, Y, Z, RZ, left trigger, right trigger, hat X, hat Y.
++pub static JOYSTICK: [std::sync::atomic::AtomicU32; 8] =
++    [const { std::sync::atomic::AtomicU32::new(0) }; 8];
++
+ /// Additional methods on [`EventLoop`] that are specific to Android.
+ pub trait EventLoopExtAndroid {
+     /// Get the [`AndroidApp`] which was used to create this event loop.
+diff -ru /tmp/winit.orig/src/platform_impl/android/mod.rs third_party/winit/src/platform_impl/android/mod.rs
+--- a/src/platform_impl/android/mod.rs	2026-12-14 16:36:13.827362417 +0500
++++ b/src/platform_impl/android/mod.rs	2026-12-14 16:36:13.901313291 +0500
+@@ -373,6 +373,27 @@
+     {
+         let mut input_status = InputStatus::Handled;
+         match event {
++            // A stick or trigger of a gamepad: not a finger, so it is stored for the game to read.
++            InputEvent::MotionEvent(motion_event)
++                if motion_event.source() == android_activity::input::Source::Joystick =>
++            {
++                use android_activity::input::Axis;
++                let pointer = motion_event.pointer_at_index(0);
++                let read = |axis| pointer.axis_value(axis);
++                let values = [
++                    read(Axis::X),
++                    read(Axis::Y),
++                    read(Axis::Z),
++                    read(Axis::Rz),
++                    read(Axis::Ltrigger).max(read(Axis::Brake)),
++                    read(Axis::Rtrigger).max(read(Axis::Gas)),
++                    read(Axis::HatX),
++                    read(Axis::HatY),
++                ];
++                for (slot, value) in crate::platform::android::JOYSTICK.iter().zip(values) {
++                    slot.store(value.to_bits(), std::sync::atomic::Ordering::Relaxed);
++                }
++            },
+             InputEvent::MotionEvent(motion_event) => {
+                 let window_id = window::WindowId(WindowId);
+                 let device_id = event::DeviceId(DeviceId(motion_event.device_id()));
