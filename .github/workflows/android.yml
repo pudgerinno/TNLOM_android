@@ -24,17 +24,28 @@ jobs:
           yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$SDK" "ndk;$NDK_VERSION" "platforms;android-34" "build-tools;34.0.0" || true
           ls "$SDK/ndk"
       - uses: dtolnay/rust-toolchain@stable
-        with: { targets: aarch64-linux-android }
+        with: { targets: aarch64-linux-android, components: rust-src }
       - uses: Swatinem/rust-cache@v2
         with: { workspaces: horizon }
       - run: cargo install cargo-ndk --locked
       - name: Build libhorizon_android.so
         working-directory: horizon
+        env:
+          # Android has about 128 thread-local keys and Rust there takes one per variable
+          # ("out of TLS keys"). Native thread locals need std rebuilt with them too.
+          RUSTC_BOOTSTRAP: "1"
         run: |
           SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
           export ANDROID_NDK_HOME="$SDK/ndk/$NDK_VERSION"
           mkdir -p ../android/app/src/main/jniLibs
-          cargo ndk -t arm64-v8a -o ../android/app/src/main/jniLibs build --release -p horizon-android --no-default-features
+          TOOLS="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          BUILTINS=$("$TOOLS/aarch64-linux-android28-clang" --print-libgcc-file-name)
+          export RUSTFLAGS="-Zhas-thread-local=yes -Clink-arg=$BUILTINS"
+          cargo ndk -t arm64-v8a -o ../android/app/src/main/jniLibs build --release -p horizon-android --no-default-features -Zbuild-std=std,panic_abort,panic_unwind
+          # A missing helper would only show as a crash on the phone.
+          if "$TOOLS/llvm-readelf" --dyn-syms -W ../android/app/src/main/jniLibs/arm64-v8a/libhorizon_android.so | grep -E "UND +__emutls"; then
+            echo "::error::unresolved thread-local helper"; exit 1
+          fi
       - name: Java 25 for Android (inside the APK)
         env:
           GH_TOKEN: ${{ github.token }}
