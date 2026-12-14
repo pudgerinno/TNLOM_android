@@ -206,7 +206,7 @@ index 0000000000..63e326dc1b
 +    std::process::exit(0);
 +}
 diff --git a/crates/horizon-client-render/src/touch/draw.rs b/crates/horizon-client-render/src/touch/draw.rs
-index e9d0dfdaaa..a1c8574f28 100644
+index e9d0dfdaaa..69023a5a2e 100644
 --- a/crates/horizon-client-render/src/touch/draw.rs
 +++ b/crates/horizon-client-render/src/touch/draw.rs
 @@ -37,7 +37,7 @@ impl TouchControls {
@@ -312,6 +312,47 @@ index e9d0dfdaaa..a1c8574f28 100644
  /// A placement's square in GUI pixels, `[x, y, size, size]`.
  pub(super) fn square(b: &HudBatch, center: [f32; 2], size: f32) -> [f32; 4] {
      let size = size * b.height;
+@@ -187,32 +258,15 @@ pub(super) fn button(
+ ) {
+     let [x, y, w, h] = bounds;
+     let [r, g, blue, opacity] = color.to_le_bytes();
+-    if a.sprites.contains_key(BUTTON) {
+-        let sprite = if pressed && a.sprites.contains_key(BUTTON_HELD) {
+-            BUTTON_HELD
+-        } else {
+-            BUTTON
+-        };
+-        crate::ui::nine_slice(b, a, sprite, x, y, w, h, color);
++    // The player's own buttons: the same disc as the built-in ones, with a label.
++    let middle = [x + w / 2.0, y + h / 2.0];
++    let fill = if pressed {
++        rgba(124, 108, 255, opacity)
+     } else {
+-        let fill = if pressed { 150 } else { 90 };
+-        b.fill(
+-            a,
+-            x,
+-            y,
+-            w,
+-            h,
+-            rgba(0, 0, 0, (u16::from(opacity) * fill / 255) as u8),
+-        );
+-        for edge in [
+-            [x, y, w, 1.0],
+-            [x, y + h - 1.0, w, 1.0],
+-            [x, y, 1.0, h],
+-            [x + w - 1.0, y, 1.0, h],
+-        ] {
+-            b.fill(a, edge[0], edge[1], edge[2], edge[3], color);
+-        }
+-    }
++        rgba(8, 8, 13, (u16::from(opacity) * 3 / 5) as u8)
++    };
++    disc(b, a, middle, w.min(h) / 2.0, fill);
++    ring(b, a, middle, w.min(h) / 2.0, rgba(124, 108, 255, opacity));
+     if label.is_empty() {
+         return;
+     }
 diff --git a/crates/horizon-client/src/entry.rs b/crates/horizon-client/src/entry.rs
 index 40f2cc7d4a..c6d7b8b6f7 100644
 --- a/crates/horizon-client/src/entry.rs
@@ -339,7 +380,7 @@ index 1c2d9ae6fc..78479922ae 100644
      window::{CursorGrabMode, Window, WindowId},
  };
 diff --git a/crates/horizon-client/src/game/interface/pad/mod.rs b/crates/horizon-client/src/game/interface/pad/mod.rs
-index 59ea567278..d5d4fde568 100644
+index 59ea567278..60876ac5bb 100644
 --- a/crates/horizon-client/src/game/interface/pad/mod.rs
 +++ b/crates/horizon-client/src/game/interface/pad/mod.rs
 @@ -62,6 +62,10 @@ fn style_named(name: &str) -> Result<GlyphStyle> {
@@ -390,15 +431,18 @@ index 59ea567278..d5d4fde568 100644
              self.pad_output_off();
              self.pad_cancel_inputs(event_loop);
              // The radial menu closed with the pad: its overlay fades out, as for a cancel.
-@@ -439,6 +464,7 @@ impl Game<'_> {
+@@ -439,6 +464,10 @@ impl Game<'_> {
          } else {
              hardware
          };
 +        let hardware = hardware.merge(&self.android_pad_state());
++        if let Err(error) = self.touch_custom_keys() {
++            log::warn!("Horizon: a touch button's key failed: {error:#}");
++        }
          // A person's pad, for `input-log` and the repro recording; the virtual
          // pad is an agent's `pad` line and is recorded as that.
          let hardware_edges = self.pad.hardware_edges(hardware);
-@@ -549,6 +575,16 @@ impl Game<'_> {
+@@ -549,6 +578,16 @@ impl Game<'_> {
          self.pad_menu_frame(event_loop);
      }
  
@@ -429,10 +473,10 @@ index 3d4e512637..22a81258b7 100644
      }
 diff --git a/crates/horizon-client/src/game/interface/touch_input.rs b/crates/horizon-client/src/game/interface/touch_input.rs
 new file mode 100644
-index 0000000000..97da370555
+index 0000000000..65a48bf4d2
 --- /dev/null
 +++ b/crates/horizon-client/src/game/interface/touch_input.rs
-@@ -0,0 +1,162 @@
+@@ -0,0 +1,185 @@
 +//! On-screen controls on Android: fingers drive `TouchControls`, whose state joins the
 +//! controller path. Attack and use act on the crosshair.
 +use super::*;
@@ -444,16 +488,21 @@ index 0000000000..97da370555
 +/// `Entity.turn` units (0.15 degrees each) for a swipe across the screen's whole width.
 +const SWIPE_TURN: f64 = 1700.0;
 +
-+/// A new set of controls, without the buttons this port does not wire up yet.
++/// The layout the launcher's editor wrote, without the buttons this port does not wire up.
 +pub(in crate::game) fn controls() -> TouchControls {
 +    let mut touch = TouchControls::default();
 +    touch.force_crosshair = true;
++    if let Some(home) = std::env::var_os("HORIZON_HOME") {
++        touch.settings = layout::Settings::load(&std::path::Path::new(&home).join("touch.json"));
++    }
 +    for control in [
 +        Control::Chat,
 +        Control::Settings,
 +        Control::Debug,
 +        Control::Perspective,
 +        Control::Offhand,
++        // Would appear by itself once "use" is hidden.
++        Control::Shield,
 +    ] {
 +        touch.settings.button_visibility[control as usize] = layout::HIDDEN;
 +    }
@@ -516,6 +565,24 @@ index 0000000000..97da370555
 +                f64::from(delta[1]) * aspect * SWIPE_TURN,
 +            );
 +        }
++    }
++
++    /// Presses and releases the keys of the player's own buttons, as the same keys of a
++    /// keyboard would.
++    pub(in crate::game) fn touch_custom_keys(&mut self) -> Result<()> {
++        use horizon_client::keybinds::{KeyBinds, key_code, mouse_button};
++        for (token, down) in self.pad.touch.key_events() {
++            let token = match token.strip_prefix("action:") {
++                Some(mapping) => KeyBinds::default_of(mapping).to_owned(),
++                None => token,
++            };
++            if let Some(button) = mouse_button(&token) {
++                self.mouse_mapping(button, down, Source::Pad)?;
++            } else if let Some(key) = key_code(&token) {
++                self.mapped_key(key, down, false, key, Source::Pad)?;
++            }
++        }
++        Ok(())
 +    }
 +
 +    /// The controller state the fingers hold this poll; lets go of everything outside play.
