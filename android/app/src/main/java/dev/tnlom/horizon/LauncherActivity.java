@@ -6,6 +6,7 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -32,6 +33,8 @@ import java.util.zip.ZipInputStream;
 public class LauncherActivity extends Activity {
     private static final String VERSION = "26.3";
     private static final int PICK_ZIP = 1;
+    private static final int BACKGROUND = 0xFF0E0F14, CARD = 0xFF191A22, TEXT = 0xFFEDEDF2;
+    private static final int MUTED = 0xFF8B8C96, ACCENT = 0xFF9B87FF, READY = 0xFF59D98E;
 
     private final File shared = new File(Environment.getExternalStorageDirectory(), "Horizon");
     private TextView status;
@@ -44,26 +47,31 @@ public class LauncherActivity extends Activity {
         super.onCreate(state);
         LinearLayout column = new LinearLayout(this);
         column.setOrientation(LinearLayout.VERTICAL);
-        int pad = (int) (16 * getResources().getDisplayMetrics().density);
-        column.setPadding(pad, pad, pad, pad);
+        column.setPadding(dp(24), dp(24), dp(24), dp(24));
+        column.addView(text("MINECRAFT " + VERSION, 12, MUTED));
+        column.addView(text("Horizon", 40, TEXT));
 
-        status = new TextView(this);
-        status.setTextSize(16);
+        status = text("", 15, MUTED);
+        status.setPadding(0, dp(4), 0, dp(12));
         column.addView(status);
+        play = button(column, "Играть", v -> startActivity(new Intent(this, MainActivity.class)));
+        paint(play, ACCENT, BACKGROUND);
         access = button(column, "Дать доступ к файлам", v -> requestAccess());
         pick = button(column, "Импортировать Horizon-" + VERSION + ".zip", v -> pickZip());
-        play = button(column, "Играть", v -> startActivity(new Intent(this, MainActivity.class)));
         button(column, "Проверить Java", v -> checkJava());
         button(column, "Показать лог", v -> log.setText(tail()));
         button(column, "Скопировать лог", v -> getSystemService(ClipboardManager.class)
                 .setPrimaryClip(ClipData.newPlainText("log", tail())));
-        log = new TextView(this);
+        log = text("", 12, MUTED);
         log.setTextIsSelectable(true);
         column.addView(log);
 
         ScrollView scroll = new ScrollView(this);
         scroll.setFitsSystemWindows(true);
         scroll.addView(column);
+        scroll.setBackgroundColor(BACKGROUND);
+        getWindow().setStatusBarColor(BACKGROUND);
+        getWindow().setNavigationBarColor(BACKGROUND);
         setContentView(scroll);
     }
 
@@ -81,9 +89,34 @@ public class LauncherActivity extends Activity {
     private Button button(LinearLayout parent, String text, View.OnClickListener action) {
         Button b = new Button(this);
         b.setText(text);
+        b.setAllCaps(false);
         b.setOnClickListener(action);
-        parent.addView(b);
+        paint(b, CARD, TEXT);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(52));
+        params.topMargin = dp(8);
+        parent.addView(b, params);
         return b;
+    }
+
+    private int dp(int value) {
+        return (int) (value * getResources().getDisplayMetrics().density);
+    }
+
+    private TextView text(String value, int size, int color) {
+        TextView view = new TextView(this);
+        view.setText(value);
+        view.setTextSize(size);
+        view.setTextColor(color);
+        return view;
+    }
+
+    private void paint(Button button, int fill, int color) {
+        GradientDrawable shape = new GradientDrawable();
+        shape.setColor(fill);
+        shape.setCornerRadius(dp(26));
+        button.setBackground(shape);
+        button.setTextColor(color);
     }
 
     private boolean hasAccess() {
@@ -106,6 +139,9 @@ public class LauncherActivity extends Activity {
         boolean ready = allowed && new File(shared, VERSION + "/horizon-resources.json").isFile();
         access.setVisibility(allowed ? View.GONE : View.VISIBLE);
         pick.setEnabled(allowed && !importing);
+        status.setTextColor(ready ? READY : MUTED);
+        play.setAlpha(ready && !importing ? 1f : 0.4f);
+        pick.setAlpha(allowed && !importing ? 1f : 0.4f);
         play.setEnabled(ready && !importing);
         if (importing) return;
         status.setText(!allowed ? "Нужен доступ ко всем файлам."
