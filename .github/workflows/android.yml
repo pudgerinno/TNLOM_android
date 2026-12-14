@@ -16,6 +16,11 @@ jobs:
           git clone https://github.com/horizon-rust/horizon horizon
           git -C horizon checkout "$HORIZON_REF"
           git -C horizon apply --whitespace=nowarn ../patches/horizon-android.patch
+          # The window library drops gamepad sticks on Android: build a patched copy of it.
+          curl -sSfL https://static.crates.io/crates/winit/winit-0.30.13.crate -o winit.crate
+          mkdir -p horizon/third_party/winit
+          tar -xzf winit.crate -C horizon/third_party/winit --strip-components=1
+          patch -d horizon/third_party/winit -p1 < patches/winit-gamepad.patch
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: 17 }
       - name: NDK
