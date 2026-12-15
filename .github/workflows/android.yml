@@ -23,6 +23,8 @@ jobs:
           patch -d horizon/third_party/winit -p1 < patches/winit-gamepad.patch
           # Backgrounded, the window library must stop driving the game and sleep, not spin.
           patch -d horizon/third_party/winit -p1 < patches/winit-lifecycle.patch
+          # Which fingers are down, so a lost "finger up" cannot leave a button pressed.
+          patch -d horizon/third_party/winit -p1 < patches/winit-pointers.patch
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: 17 }
       - name: NDK
