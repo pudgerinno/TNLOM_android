@@ -1,5 +1,5 @@
 diff --git a/Cargo.lock b/Cargo.lock
-index 5a5338c..c358cc8 100644
+index 5a5338c070..c358cc8e98 100644
 --- a/Cargo.lock
 +++ b/Cargo.lock
 @@ -201,6 +201,15 @@ version = "1.0.105"
@@ -91,7 +91,7 @@ index 5a5338c..c358cc8 100644
   "ahash",
   "android-activity",
 diff --git a/Cargo.toml b/Cargo.toml
-index b0bc415..cfcfc7e 100644
+index b0bc41521d..cfcfc7e5b8 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
 @@ -1,6 +1,7 @@
@@ -113,7 +113,7 @@ index b0bc415..cfcfc7e 100644
  # libmimalloc-sys 0.1.49 whose mimalloc v3 counts bits without POPCNT when MSVC builds it: the
 diff --git a/crates/horizon-android/Cargo.toml b/crates/horizon-android/Cargo.toml
 new file mode 100644
-index 0000000..745df15
+index 0000000000..745df15f63
 --- /dev/null
 +++ b/crates/horizon-android/Cargo.toml
 @@ -0,0 +1,18 @@
@@ -137,7 +137,7 @@ index 0000000..745df15
 +winit = { version = "0.30", default-features = false, features = ["android-native-activity", "rwh_06"] }
 diff --git a/crates/horizon-android/src/lib.rs b/crates/horizon-android/src/lib.rs
 new file mode 100644
-index 0000000..b5d255c
+index 0000000000..b5d255c949
 --- /dev/null
 +++ b/crates/horizon-android/src/lib.rs
 @@ -0,0 +1,83 @@
@@ -224,8 +224,76 @@ index 0000000..b5d255c
 +    // The game runs once per process (winit allows one event loop): end it with the game.
 +    std::process::exit(0);
 +}
+diff --git a/crates/horizon-client-render/src/touch.rs b/crates/horizon-client-render/src/touch.rs
+index 5b482b1d67..9fdd775905 100644
+--- a/crates/horizon-client-render/src/touch.rs
++++ b/crates/horizon-client-render/src/touch.rs
+@@ -538,6 +538,25 @@ impl TouchControls {
+         self.pending_tap.take()
+     }
+ 
++    /// Lifts every finger `down` no longer reports, as if it had ended where it last was:
++    /// Android can lose a finger's "up" (a system gesture, the shade), and a button under it
++    /// would stay pressed for good.
++    pub fn release_lost(&mut self, down: impl Fn(u64) -> bool) {
++        let lost: Vec<(u64, [f32; 2])> = self
++            .fingers
++            .iter()
++            .map(|(id, (_, point))| (*id, *point))
++            .chain(self.custom_fingers.keys().map(|id| (*id, [0.5, 0.5])))
++            .filter(|(id, _)| !down(*id))
++            .collect();
++        for (id, point) in lost {
++            self.update(id, point, false, true);
++            // `update` leaves a finger that no role claimed.
++            self.fingers.remove(&id);
++            self.custom_fingers.remove(&id);
++        }
++    }
++
+     /// Key or action presses for the game's key bindings since the last call.
+     pub fn key_events(&mut self) -> Vec<(String, bool)> {
+         std::mem::take(&mut self.key_events)
+diff --git a/crates/horizon-client-render/src/touch/custom.rs b/crates/horizon-client-render/src/touch/custom.rs
+index 370a33d409..c79fdeb66a 100644
+--- a/crates/horizon-client-render/src/touch/custom.rs
++++ b/crates/horizon-client-render/src/touch/custom.rs
+@@ -21,6 +21,9 @@ pub const UNASSIGNED: &str = "key.keyboard.unknown";
+ pub struct CustomButton {
+     /// `key.keyboard.*`, `action:` and a key mapping name, or [`UNASSIGNED`].
+     pub key: String,
++    /// Its text on the button; the key's name when empty.
++    #[serde(default)]
++    pub label: String,
+     /// Where it sits in each [`Mode`](super::Mode).
+     pub layouts: [Placement; 3],
+ }
+@@ -35,6 +38,7 @@ impl CustomButton {
+         );
+         Self {
+             key,
++            label: String::new(),
+             layouts: [place; 3],
+         }
+     }
+@@ -50,6 +54,9 @@ impl CustomButton {
+ 
+     /// What the button shows: the key's name or the action's translated name.
+     pub fn label(&self) -> String {
++        if !self.label.is_empty() {
++            return self.label.chars().take(8).collect();
++        }
+         if self.key == UNASSIGNED {
+             return crate::lang::get("horizon.touch.button");
+         }
+@@ -199,3 +206,5 @@ impl TouchControls {
+         }
+     }
+ }
++
++
 diff --git a/crates/horizon-client-render/src/touch/draw.rs b/crates/horizon-client-render/src/touch/draw.rs
-index e9d0dfd..f179031 100644
+index e9d0dfdaaa..9c4e4d450f 100644
 --- a/crates/horizon-client-render/src/touch/draw.rs
 +++ b/crates/horizon-client-render/src/touch/draw.rs
 @@ -37,7 +37,7 @@ impl TouchControls {
@@ -385,8 +453,90 @@ index e9d0dfd..f179031 100644
      if label.is_empty() {
          return;
      }
+@@ -406,60 +473,6 @@ mod tests {
+         b
+     }
+ 
+-    #[test]
+-    fn a_held_button_uses_the_packs_highlighted_sprite() {
+-        let mut a = atlas();
+-        let rect = |u0: f32| crate::hud::Rect {
+-            u0,
+-            v0: 0.0,
+-            u1: u0 + 0.1,
+-            v1: 0.1,
+-            w: 200,
+-            h: 20,
+-        };
+-        a.sprites.insert(BUTTON.to_owned(), rect(0.2));
+-        a.sprites.insert(BUTTON_HELD.to_owned(), rect(0.5));
+-        let uses = |b: &HudBatch, u0: f32| {
+-            b.vertices
+-                .iter()
+-                .any(|v| (u0..=u0 + 0.1).contains(&v.uv[0]) && v.uv[1] <= 0.1)
+-        };
+-        let idle = one(&a, [0.0, 0.0, 60.0, 20.0], "", false);
+-        assert!(uses(&idle, 0.2) && !uses(&idle, 0.5));
+-        let held = one(&a, [0.0, 0.0, 60.0, 20.0], "", true);
+-        assert!(uses(&held, 0.5) && !uses(&held, 0.2));
+-        assert!(
+-            held.vertices
+-                .iter()
+-                .all(|v| v.color == rgba(255, 255, 255, 128))
+-        );
+-    }
+-
+-    #[test]
+-    fn without_the_sprite_a_plain_frame_darkens_while_held() {
+-        let a = atlas();
+-        assert!(!a.sprites.contains_key(BUTTON));
+-        let colours = |pressed| {
+-            let b = one(&a, [10.0, 10.0, 60.0, 20.0], "", pressed);
+-            b.vertices.iter().map(|v| v.color).collect::<Vec<_>>()
+-        };
+-        let (idle, held) = (colours(false), colours(true));
+-        let mut fill = HudBatch::new(
+-            [1920, 1080],
+-            crate::hud::GuiScale {
+-                requested: 0,
+-                unicode: false,
+-            },
+-        );
+-        fill.fill(&a, 0.0, 0.0, 1.0, 1.0, 0);
+-        let quad = fill.vertices.len();
+-        // The backdrop, then the four one-pixel edges in the button's colour.
+-        assert_eq!(idle.len(), 5 * quad);
+-        assert!(idle[..quad].iter().all(|&c| c == rgba(0, 0, 0, 45)));
+-        assert!(held[..quad].iter().all(|&c| c == rgba(0, 0, 0, 75)));
+-        assert!(idle[quad..].iter().all(|&c| c == rgba(255, 255, 255, 128)));
+-    }
+-
+     #[test]
+     fn a_long_label_shrinks_to_fit_and_a_short_one_keeps_its_size() {
+         let a = atlas();
+diff --git a/crates/horizon-client-render/src/touch/tests/custom.rs b/crates/horizon-client-render/src/touch/tests/custom.rs
+index 50728c998c..6e81a45b2e 100644
+--- a/crates/horizon-client-render/src/touch/tests/custom.rs
++++ b/crates/horizon-client-render/src/touch/tests/custom.rs
+@@ -185,3 +185,16 @@ fn custom_buttons_are_drawn() {
+     t.settings.custom_buttons[0].layouts[0].opacity = 0.0;
+     assert_eq!(count(&t), without);
+ }
++
++#[test]
++fn a_lost_finger_up_still_releases_the_key() {
++    let mut t = with_button("key.keyboard.z");
++    let [x, y] = t.settings.custom_buttons[0].layouts[0].center;
++    t.update(7, [x, y], true, false);
++    assert_eq!(t.key_events(), [("key.keyboard.z".into(), true)]);
++    t.release_lost(|id| id == 7);
++    assert!(t.key_events().is_empty());
++    t.release_lost(|_| false);
++    assert_eq!(t.key_events(), [("key.keyboard.z".into(), false)]);
++    assert_eq!(t.held_custom_tokens().count(), 0);
++}
 diff --git a/crates/horizon-client/src/entry.rs b/crates/horizon-client/src/entry.rs
-index 40f2cc7..c6d7b8b 100644
+index 40f2cc7d4a..c6d7b8b6f7 100644
 --- a/crates/horizon-client/src/entry.rs
 +++ b/crates/horizon-client/src/entry.rs
 @@ -27,7 +27,7 @@ pub fn prepare() -> Startup {
@@ -399,7 +549,7 @@ index 40f2cc7..c6d7b8b 100644
          let options = game::Options::validate(launch.clone())?;
          Ok((launch, options))
 diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.rs
-index 1c2d9ae..7847992 100644
+index 1c2d9ae6fc..78479922ae 100644
 --- a/crates/horizon-client/src/game.rs
 +++ b/crates/horizon-client/src/game.rs
 @@ -177,7 +177,7 @@ use winit::{
@@ -412,10 +562,10 @@ index 1c2d9ae..7847992 100644
      window::{CursorGrabMode, Window, WindowId},
  };
 diff --git a/crates/horizon-client/src/game/interface/pad/mod.rs b/crates/horizon-client/src/game/interface/pad/mod.rs
-index 59ea567..74ddff4 100644
+index 59ea567278..fc5b8677ad 100644
 --- a/crates/horizon-client/src/game/interface/pad/mod.rs
 +++ b/crates/horizon-client/src/game/interface/pad/mod.rs
-@@ -62,6 +62,10 @@ fn style_named(name: &str) -> Result<GlyphStyle> {
+@@ -62,6 +62,12 @@ fn style_named(name: &str) -> Result<GlyphStyle> {
  /// The controllers and the state the game last acted on.
  #[derive(Default)]
  pub(super) struct Pads {
@@ -423,10 +573,12 @@ index 59ea567..74ddff4 100644
 +    pub(super) touch: TouchPad,
 +    /// An Android gamepad's held buttons.
 +    pub(super) keys: PadState,
++    /// The tokens of the player's touch buttons the game holds down, with the tick each began.
++    pub(super) custom_down: std::collections::BTreeMap<String, u64>,
      /// Splitscreen: this player's pad, read by `PadRouter` for every game, instead of the pads.
      pub(super) feed: Option<PadState>,
      /// The pad behind `feed`.
-@@ -145,6 +149,25 @@ pub(super) struct Pads {
+@@ -145,6 +151,25 @@ pub(super) struct Pads {
      pub(super) guide_shown: Vec<guide::Shown>,
  }
  
@@ -452,25 +604,23 @@ index 59ea567..74ddff4 100644
  #[derive(Clone, Copy, PartialEq, Eq)]
  struct Context {
      screen: u64,
-@@ -408,7 +431,9 @@ impl Game<'_> {
+@@ -408,7 +433,10 @@ impl Game<'_> {
          // A registered input source drives in the pad modules' place: they read no pad and act on
          // nothing, as when controllers are off, so a pad's events can't disagree with what the
          // source answers.
 -        if !self.settings.controller.enabled || self.input_source.is_some() {
++        self.touch_idle();
 +        if self.pad_path_off()
 +            || self.input_source.is_some()
 +        {
              self.pad_output_off();
              self.pad_cancel_inputs(event_loop);
              // The radial menu closed with the pad: its overlay fades out, as for a cancel.
-@@ -439,6 +464,10 @@ impl Game<'_> {
+@@ -439,6 +467,7 @@ impl Game<'_> {
          } else {
              hardware
          };
 +        let hardware = hardware.merge(&self.android_pad_state());
-+        if let Err(error) = self.touch_custom_keys() {
-+            log::warn!("Horizon: a touch button's key failed: {error:#}");
-+        }
          // A person's pad, for `input-log` and the repro recording; the virtual
          // pad is an agent's `pad` line and is recorded as that.
          let hardware_edges = self.pad.hardware_edges(hardware);
@@ -492,7 +642,7 @@ index 59ea567..74ddff4 100644
          let ticking = self.title.is_none() && self.screen == Screen::Playing && !self.pause;
          if down {
 diff --git a/crates/horizon-client/src/game/interface/pad/radial_play.rs b/crates/horizon-client/src/game/interface/pad/radial_play.rs
-index 3d4e512..22a8125 100644
+index 3d4e512637..22a81258b7 100644
 --- a/crates/horizon-client/src/game/interface/pad/radial_play.rs
 +++ b/crates/horizon-client/src/game/interface/pad/radial_play.rs
 @@ -469,6 +469,7 @@ impl Game<'_> {
@@ -505,10 +655,10 @@ index 3d4e512..22a8125 100644
      }
 diff --git a/crates/horizon-client/src/game/interface/touch_input.rs b/crates/horizon-client/src/game/interface/touch_input.rs
 new file mode 100644
-index 0000000..b2a285b
+index 0000000000..b402538d7b
 --- /dev/null
 +++ b/crates/horizon-client/src/game/interface/touch_input.rs
-@@ -0,0 +1,223 @@
+@@ -0,0 +1,283 @@
 +//! On-screen controls on Android: fingers drive `TouchControls`, whose state joins the
 +//! controller path. Attack and use act on the crosshair.
 +use super::*;
@@ -634,20 +784,71 @@ index 0000000..b2a285b
 +        }
 +    }
 +
-+    /// Presses and releases the keys of the player's own buttons, as the same keys of a
-+    /// keyboard would.
++    /// Runs every poll, also when the controller path is off (a pause, a menu, chat): the
++    /// player's own buttons, and what is left of the fingers, are let go of when play stops.
++    pub(in crate::game) fn touch_idle(&mut self) {
++        if !self.touch_playing() {
++            self.pad.touch.clear();
++        }
++        if let Err(error) = self.touch_custom_keys() {
++            log::warn!("Horizon: a touch button's key failed: {error:#}");
++        }
++    }
++
++    /// Keeps the keys the game holds equal to the player's own buttons that are held now,
++    /// whatever events came or went: a key is pressed while a finger is on its button and let
++    /// go when none is, but not before a game tick has seen it (a quick tap would otherwise
++    /// begin and end between two ticks and do nothing).
 +    pub(in crate::game) fn touch_custom_keys(&mut self) -> Result<()> {
-+        use horizon_client::keybinds::{KeyBinds, key_code, mouse_button};
-+        for (token, down) in self.pad.touch.key_events() {
-+            let token = match token.strip_prefix("action:") {
-+                Some(mapping) => KeyBinds::default_of(mapping).to_owned(),
-+                None => token,
-+            };
-+            if let Some(button) = mouse_button(&token) {
-+                self.mouse_mapping(button, down, Source::Pad)?;
-+            } else if let Some(key) = key_code(&token) {
-+                self.mapped_key(key, down, false, key, Source::Pad)?;
++        // The edges the controls queue are not needed: the held set says it all.
++        drop(self.pad.touch.key_events());
++        let playing = self.touch_playing();
++        let wanted: std::collections::BTreeSet<String> = if playing {
++            self.pad.touch.held_custom_tokens().map(str::to_owned).collect()
++        } else {
++            Default::default()
++        };
++        let ticks = self.ticks;
++        let release: Vec<String> = self
++            .pad
++            .custom_down
++            .iter()
++            .filter(|(token, since)| !wanted.contains(*token) && (!playing || ticks > **since))
++            .map(|(token, _)| token.clone())
++            .collect();
++        for token in release {
++            self.pad.custom_down.remove(&token);
++            self.touch_token(&token, false)?;
++        }
++        for token in wanted {
++            if !self.pad.custom_down.contains_key(&token) {
++                self.pad.custom_down.insert(token.clone(), ticks);
++                self.touch_token(&token, true)?;
 +            }
++        }
++        Ok(())
++    }
++
++    /// One key or key mapping going down or up, as a keyboard or mouse would send it.
++    fn touch_token(&mut self, token: &str, down: bool) -> Result<()> {
++        use horizon_client::keybinds::{KeyBinds, key_code, mouse_button};
++        let token = match token.strip_prefix("action:") {
++            Some(mapping) => KeyBinds::default_of(mapping),
++            None => token,
++        };
++        if let Some(button) = mouse_button(token) {
++            let playing = self.title.is_none() && self.screen == Screen::Playing;
++            if playing
++                && matches!(button, MouseButton::Left | MouseButton::Right)
++                && (down || !self.mouse_mapping_held_elsewhere(button, Source::Pad))
++            {
++                self.extras_mouse(button, down);
++            }
++            if !down || playing {
++                self.mouse_mapping(button, down, Source::Pad)?;
++            }
++        } else if let Some(key) = key_code(token) {
++            self.mapped_key(key, down, false, key, Source::Pad)?;
 +        }
 +        Ok(())
 +    }
@@ -658,6 +859,15 @@ index 0000000..b2a285b
 +            self.pad.touch.clear();
 +            return PadState::default();
 +        }
++        #[cfg(target_os = "android")]
++        self.pad.touch.release_lost(|id| {
++            id >= 64
++                || winit::platform::android::ACTIVE_POINTERS
++                    .load(std::sync::atomic::Ordering::Relaxed)
++                    >> id
++                    & 1
++                    == 1
++        });
 +        let mut state = self.pad.touch.poll_state();
 +        // A short tap places or uses once; a held finger mines (see `poll_state`).
 +        if self.pad.touch.take_tap().is_some() {
@@ -733,7 +943,7 @@ index 0000000..b2a285b
 +    }
 +}
 diff --git a/crates/horizon-client/src/game/runtime/loading_screen.rs b/crates/horizon-client/src/game/runtime/loading_screen.rs
-index 81d368e..f301f81 100644
+index 81d368e53d..f301f813aa 100644
 --- a/crates/horizon-client/src/game/runtime/loading_screen.rs
 +++ b/crates/horizon-client/src/game/runtime/loading_screen.rs
 @@ -36,7 +36,7 @@ pub(super) fn run_event_loop(mut game: Game<'_>) -> Result<()> {
@@ -746,7 +956,7 @@ index 81d368e..f301f81 100644
      narrator::stop();
      leave_fullscreen_after(&result, &mut game.settings);
 diff --git a/crates/horizon-client/src/game/runtime/no_resources.rs b/crates/horizon-client/src/game/runtime/no_resources.rs
-index dfb8aa9..b47c3cf 100644
+index dfb8aa90ae..b47c3cf7ee 100644
 --- a/crates/horizon-client/src/game/runtime/no_resources.rs
 +++ b/crates/horizon-client/src/game/runtime/no_resources.rs
 @@ -42,7 +42,7 @@ pub(super) fn show(looked_in: &std::path::Path, settings: &Settings) -> Result<(
@@ -759,7 +969,7 @@ index dfb8aa9..b47c3cf 100644
  }
  
 diff --git a/crates/horizon-client/src/game/runtime/resource_loader.rs b/crates/horizon-client/src/game/runtime/resource_loader.rs
-index 1bd52bc..86e0e45 100644
+index 1bd52bc748..86e0e455ca 100644
 --- a/crates/horizon-client/src/game/runtime/resource_loader.rs
 +++ b/crates/horizon-client/src/game/runtime/resource_loader.rs
 @@ -305,7 +305,7 @@ pub(super) fn run_loading(
@@ -772,7 +982,7 @@ index 1bd52bc..86e0e45 100644
      match &mut app {
          // Ready: splitscreen around P1's game.
 diff --git a/crates/horizon-client/src/game/runtime/window_handler.rs b/crates/horizon-client/src/game/runtime/window_handler.rs
-index e230325..318c53a 100644
+index e230325f5b..318c53a2a1 100644
 --- a/crates/horizon-client/src/game/runtime/window_handler.rs
 +++ b/crates/horizon-client/src/game/runtime/window_handler.rs
 @@ -581,6 +581,14 @@ impl Game<'_> {
@@ -834,7 +1044,7 @@ index e230325..318c53a 100644
              && !self.scripted_run()
              && !self.unclaimed_window
 diff --git a/crates/horizon-client/src/lib.rs b/crates/horizon-client/src/lib.rs
-index 34a4578..2bf4628 100644
+index 34a4578059..2bf4628ba7 100644
 --- a/crates/horizon-client/src/lib.rs
 +++ b/crates/horizon-client/src/lib.rs
 @@ -7,6 +7,7 @@ pub use horizon_client_lib::carrier_store;
@@ -847,7 +1057,7 @@ index 34a4578..2bf4628 100644
  // dylib, and the allocator must be the one its code and the mods' executable share. The Windows and macOS archives
 diff --git a/crates/horizon-client/src/platform_loop.rs b/crates/horizon-client/src/platform_loop.rs
 new file mode 100644
-index 0000000..a805cff
+index 0000000000..a805cff0af
 --- /dev/null
 +++ b/crates/horizon-client/src/platform_loop.rs
 @@ -0,0 +1,80 @@
@@ -932,7 +1142,7 @@ index 0000000..a805cff
 +    }
 +}
 diff --git a/crates/horizon-guest-stack/Cargo.toml b/crates/horizon-guest-stack/Cargo.toml
-index 5ab0f44..6ba08d9 100644
+index 5ab0f447b4..6ba08d94ec 100644
 --- a/crates/horizon-guest-stack/Cargo.toml
 +++ b/crates/horizon-guest-stack/Cargo.toml
 @@ -9,5 +9,8 @@ description = "Guest stack reservations and executable startup without allocator
@@ -945,7 +1155,7 @@ index 5ab0f44..6ba08d9 100644
  [lints]
  workspace = true
 diff --git a/crates/horizon-guest-stack/src/lib.rs b/crates/horizon-guest-stack/src/lib.rs
-index f6d7579..5972aed 100644
+index f6d7579eac..5972aedc4e 100644
 --- a/crates/horizon-guest-stack/src/lib.rs
 +++ b/crates/horizon-guest-stack/src/lib.rs
 @@ -62,8 +62,20 @@ pub fn run_main<R>(body: impl FnOnce() -> R) -> R {

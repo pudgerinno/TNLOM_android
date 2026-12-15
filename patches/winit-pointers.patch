@@ -1,0 +1,44 @@
+
+--- a/src/platform/android.rs	2026-12-15 15:23:43.174944254 +0500
++++ b/src/platform/android.rs	2026-12-15 15:23:43.196434832 +0500
+@@ -75,6 +75,9 @@
+ 
+ use self::activity::{AndroidApp, ConfigurationRef, Rect};
+ 
++/// A bit per finger id that is down (ids 0-63).
++pub static ACTIVE_POINTERS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
++
+ /// The last gamepad axes, as `f32` bits: X, Y, Z, RZ, left trigger, right trigger, hat X, hat Y.
+ pub static JOYSTICK: [std::sync::atomic::AtomicU32; 8] =
+     [const { std::sync::atomic::AtomicU32::new(0) }; 8];
+
+--- a/src/platform_impl/android/mod.rs	2026-12-15 15:23:43.175096165 +0500
++++ b/src/platform_impl/android/mod.rs	2026-12-15 15:23:43.195857246 +0500
+@@ -421,6 +421,27 @@
+                     },
+                 };
+                 if let Some(phase) = phase {
++                    // Which fingers are down now, for the game to notice a lost "up".
++                    {
++                        use std::sync::atomic::Ordering::Relaxed;
++                        let bit = |p: &android_activity::input::Pointer<'_>| {
++                            1u64.checked_shl(p.pointer_id() as u32).unwrap_or(0)
++                        };
++                        let active = &crate::platform::android::ACTIVE_POINTERS;
++                        match phase {
++                            event::TouchPhase::Started => {
++                                let p = motion_event.pointer_at_index(motion_event.pointer_index());
++                                active.fetch_or(bit(&p), Relaxed);
++                            },
++                            event::TouchPhase::Ended => {
++                                let p = motion_event.pointer_at_index(motion_event.pointer_index());
++                                active.fetch_and(!bit(&p), Relaxed);
++                            },
++                            event::TouchPhase::Cancelled => active.store(0, Relaxed),
++                            event::TouchPhase::Moved => active
++                                .store(motion_event.pointers().fold(0, |m, p| m | bit(&p)), Relaxed),
++                        }
++                    }
+                     let pointers: Box<dyn Iterator<Item = android_activity::input::Pointer<'_>>> =
+                         match phase {
+                             event::TouchPhase::Started | event::TouchPhase::Ended => {

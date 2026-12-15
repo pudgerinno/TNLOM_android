@@ -67,7 +67,7 @@ public class EditorActivity extends Activity {
 
     private static final class Item {
         int control = -1;      // -1 for the player's own button
-        String key, name;
+        String key, name, label = "";
         float x, y, size, opacity = 0.65f;
         boolean hidden;
 
@@ -76,6 +76,7 @@ public class EditorActivity extends Activity {
             item.control = control;
             item.key = key;
             item.name = name;
+            item.label = label;
             item.x = x;
             item.y = y;
             item.size = size;
@@ -93,23 +94,33 @@ public class EditorActivity extends Activity {
     private HorizontalScrollView toolbar;
     private TextView panelTitle;
     private SeekBar sizeBar, fadeBar;
-    private Button hide, duplicate, delete, snapButton, undoButton;
+    private Button hide, duplicate, delete, change, snapButton, undoButton;
     private SharedPreferences prefs;
     private boolean snap;
     private boolean syncing;
     private int accent = ACCENTS[0];
 
+    /** Name in the list, the game's token, and the short text drawn on the button. */
     private static String[][] keys() {
         List<String[]> list = new ArrayList<>();
-        String[][] actions = {{"Выбросить", "key.drop"}, {"Вторая рука", "key.swapOffhand"},
-                {"Вид (F5)", "key.togglePerspective"}, {"Бег", "key.sprint"},
-                {"Список игроков", "key.playerlist"}, {"Взять блок", "key.pickItem"}};
-        for (String[] a : actions) list.add(new String[] {a[0], "action:" + a[1]});
-        for (char c = 'a'; c <= 'z'; c++) {
-            list.add(new String[] {"Клавиша " + Character.toUpperCase(c), "key.keyboard." + c});
+        String[][] fixed = {
+                {"Удар (ЛКМ)", "action:key.attack", "Hit"}, {"Использовать (ПКМ)", "action:key.use", "Use"},
+                {"Выбросить предмет", "action:key.drop", "Drop"}, {"Вторая рука", "action:key.swapOffhand", "Hand"},
+                {"Смена вида (F5)", "action:key.togglePerspective", "F5"}, {"Бег (Ctrl)", "action:key.sprint", "Run"},
+                {"Список игроков (Tab)", "action:key.playerlist", "Tab"}, {"Взять блок (СКМ)", "action:key.pickItem", "Pick"},
+                {"Прыжок (пробел)", "key.keyboard.space", "Jump"}, {"Присед (Shift)", "key.keyboard.left.shift", "Shift"},
+                {"Чат (T)", "key.keyboard.t", "Chat"}, {"Команда (/)", "key.keyboard.slash", "/"},
+                {"Скриншот (F2)", "key.keyboard.f2", "F2"}, {"Скрыть интерфейс (F1)", "key.keyboard.f1", "F1"},
+                {"Отладка (F3)", "key.keyboard.f3", "F3"}};
+        for (String[] f : fixed) list.add(f);
+        for (int i = 1; i <= 9; i++) list.add(new String[] {"Слот хотбара " + i, "key.keyboard." + i, "" + i});
+        for (int i = 4; i <= 12; i++) {
+            if (i != 5) list.add(new String[] {"F" + i, "key.keyboard.f" + i, "F" + i});
         }
-        for (int i = 0; i <= 9; i++) list.add(new String[] {"Клавиша " + i, "key.keyboard." + i});
-        for (int i = 1; i <= 12; i++) list.add(new String[] {"F" + i, "key.keyboard.f" + i});
+        for (char c = 'a'; c <= 'z'; c++) {
+            list.add(new String[] {"Клавиша " + Character.toUpperCase(c), "key.keyboard." + c,
+                    "" + Character.toUpperCase(c)});
+        }
         return list.toArray(new String[0][]);
     }
 
@@ -185,6 +196,9 @@ public class EditorActivity extends Activity {
                 remember();
                 selected.hidden = !selected.hidden;
             }
+        });
+        change = tool(row, "Действие", () -> {
+            if (selected != null && selected.control < 0) choose(selected, false);
         });
         duplicate = tool(row, "Дублировать", () -> {
             if (selected != null && selected.control < 0 && customCount() < 32) {
@@ -340,6 +354,8 @@ public class EditorActivity extends Activity {
             hide.setEnabled(selected.control >= 0);
             hide.setAlpha(selected.control >= 0 ? 1f : 0.4f);
             hide.setText(selected.hidden ? "Показать" : "Скрыть");
+            change.setEnabled(selected.control < 0);
+            change.setAlpha(selected.control < 0 ? 1f : 0.4f);
             duplicate.setEnabled(selected.control < 0);
             duplicate.setAlpha(selected.control < 0 ? 1f : 0.4f);
             delete.setEnabled(selected.control < 0);
@@ -420,22 +436,50 @@ public class EditorActivity extends Activity {
     }
 
     private void add() {
-        if (customCount() >= 32) return;
+        if (customCount() >= 32) {
+            Toast.makeText(this, "Не больше 32 своих кнопок", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        Item item = new Item();
+        item.x = 0.5f;
+        item.y = 0.5f;
+        item.size = 0.105f;
+        // The first free spot on a grid, so new buttons do not land on top of each other
+        // (or under the toolbar).
+        search:
+        for (float gy = 0.25f; gy <= 0.8f; gy += 0.12f) {
+            for (float gx = 0.3f; gx <= 0.7f; gx += 0.1f) {
+                boolean free = true;
+                for (Item other : items) {
+                    float dx = (other.x - gx) * board.getWidth(), dy = (other.y - gy) * board.getHeight();
+                    if (Math.hypot(dx, dy) < (other.size + item.size) * board.getHeight() / 2) free = false;
+                }
+                if (free) {
+                    item.x = gx;
+                    item.y = gy;
+                    break search;
+                }
+            }
+        }
+        choose(item, true);
+    }
+
+    /** Asks what the button does; a new button joins the board only once that is answered. */
+    private void choose(Item item, boolean isNew) {
         String[] names = new String[KEYS.length];
         for (int i = 0; i < names.length; i++) names[i] = KEYS[i][0];
         new AlertDialog.Builder(this).setTitle("Что делает кнопка")
                 .setItems(names, (d, which) -> {
                     remember();
-                    Item item = new Item();
                     item.name = KEYS[which][0];
                     item.key = KEYS[which][1];
-                    item.x = 0.5f;
-                    item.y = 0.25f;
-                    item.size = 0.105f;
-                    items.add(item);
+                    item.label = KEYS[which][2];
+                    if (isNew) items.add(item);
                     selected = item;
                     update();
-                }).show();
+                })
+                .setNegativeButton("Отмена", null)
+                .show();
     }
 
     private static float clamp(float value, float low, float high) {
@@ -518,7 +562,13 @@ public class EditorActivity extends Activity {
                 Item item = new Item();
                 item.key = custom.getJSONObject(i).getString("key");
                 item.name = item.key;
-                for (String[] known : KEYS) if (known[1].equals(item.key)) item.name = known[0];
+                item.label = custom.getJSONObject(i).optString("label", "");
+                for (String[] known : KEYS) {
+                    if (known[1].equals(item.key)) {
+                        item.name = known[0];
+                        if (item.label.isEmpty()) item.label = known[2];
+                    }
+                }
                 place(item, custom.getJSONObject(i).getJSONArray("layouts").getJSONObject(0));
                 items.add(item);
             }
@@ -547,7 +597,7 @@ public class EditorActivity extends Activity {
                 row.put(item.control, at);
                 visibility.put(item.control, item.hidden ? HIDDEN : 0);
             } else {
-                custom.put(new JSONObject().put("key", item.key)
+                custom.put(new JSONObject().put("key", item.key).put("label", item.label)
                         .put("layouts", new JSONArray().put(at).put(at).put(at)));
             }
         }
@@ -629,7 +679,10 @@ public class EditorActivity extends Activity {
                 paint.setColor(item.hidden ? 0xFF7B7B92 : 0xFFECEBF5);
                 paint.setTextAlign(Paint.Align.CENTER);
                 paint.setTextSize(Math.max(h * 0.026f, dp(10)));
-                canvas.drawText(item.hidden ? item.name + " (скрыта)" : item.name, x, y + paint.getTextSize() / 3, paint);
+                String text = item.hidden ? item.name + " (скрыта)" : item.control < 0 ? item.label : item.name;
+                float fit = 2 * r * 0.9f / Math.max(1f, paint.measureText(text));
+                if (fit < 1) paint.setTextSize(paint.getTextSize() * fit);
+                canvas.drawText(text, x, y + paint.getTextSize() / 3, paint);
             }
         }
 
