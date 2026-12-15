@@ -24,10 +24,20 @@ import android.widget.TextView;
 import android.content.SharedPreferences;
 import android.content.res.Configuration;
 import android.graphics.Typeface;
+import android.content.Context;
+import android.graphics.Canvas;
+import android.graphics.ColorFilter;
+import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.PixelFormat;
+import android.graphics.Rect;
+import java.util.Calendar;
+import java.util.Random;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.LayerDrawable;
 import android.text.InputFilter;
 import android.text.InputType;
+import android.view.Display;
 import android.view.Gravity;
 import android.widget.EditText;
 import android.widget.HorizontalScrollView;
@@ -57,17 +67,16 @@ public class LauncherActivity extends Activity {
     private static final String VERSION = "26.3";
     private static final int PICK_ZIP = 1;
     private static final int PICK_MOD = 2;
-    private static final int HOME = 0, MODS = 1, PROFILE = 2, SETTINGS = 3, LOG = 4, CATALOG = 5;
-    private static final String[] PAGES = {"Horizon", "Мои моды", "Профиль", "Настройки", "Журнал", "Каталог"};
+    private static final int PICK_PACK = 3;
+    private static final int HOME = 0, MODS = 1, PROFILE = 2, SETTINGS = 3, LOG = 4, CATALOG = 5, PACKS = 6;
+    private static final String[] PAGES = {"Horizon", "Мои моды", "Профиль", "Настройки", "Журнал", "Каталог", "Ресурспаки"};
 
-    /* The desktop launcher's themes: background, sidebar, card, card border, button border,
-       accent, second accent, banner top, banner bottom. */
-    private static final String[] THEMES = {"Aurora", "AMOLED", "Ember", "Cyber"};
+    /* Two themes: background, sidebar, card, card border, button border, accent, second accent,
+       banner top, banner bottom. */
+    private static final String[] THEMES = {"Обычная", "Новогодняя"};
     private static final int[][] COLORS = {
-        {0xFF08080D, 0xFF0D0D15, 0xFF131320, 0xFF1F1F2E, 0xFF26263A, 0xFF7C6CFF, 0xFFA855F7, 0xFF2D2186, 0xFF0C0B1D},
-        {0xFF000000, 0xFF050508, 0xFF0B0B10, 0xFF17171F, 0xFF1F1F2A, 0xFF7C6CFF, 0xFFA855F7, 0xFF1C1456, 0xFF000000},
-        {0xFF0D0807, 0xFF15100E, 0xFF201614, 0xFF2F211D, 0xFF3A2823, 0xFFFF7A45, 0xFFEF4444, 0xFF86341F, 0xFF1D0C09},
-        {0xFF05090C, 0xFF081015, 0xFF0C1820, 0xFF15242E, 0xFF1B2F3B, 0xFF00F0FF, 0xFF3B82F6, 0xFF0A4A63, 0xFF07151D},
+        {0xFF0E1116, 0xFF141922, 0xFF1A2029, 0xFF262E3A, 0xFF2F3947, 0xFF5B8CFF, 0xFF7AA2FF, 0xFF24407A, 0xFF0E1116},
+        {0xFF0B1410, 0xFF101C16, 0xFF15251D, 0xFF234233, 0xFF2C5240, 0xFFE5484D, 0xFFF5C451, 0xFF9B1C24, 0xFF0B2A1B},
     };
     private static final int TEXT = 0xFFECEBF5, MUTED = 0xFF7B7B92, OK = 0xFF34D399;
     private static final int WARN = 0xFFFBBF24, BAD = 0xFFF87171;
@@ -86,7 +95,7 @@ public class LauncherActivity extends Activity {
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         prefs = getSharedPreferences("launcher", MODE_PRIVATE);
-        c = COLORS[Math.min(prefs.getInt("theme", 0), COLORS.length - 1)];
+        c = COLORS[themeIndex()];
         page = state == null ? HOME : state.getInt("page", HOME);
         // Arguments written by hand before this screen existed are kept as the extra ones.
         if (!prefs.contains("extra") && hasAccess()) {
@@ -156,7 +165,7 @@ public class LauncherActivity extends Activity {
         nav.removeAllViews();
         boolean wide = nav.getOrientation() == LinearLayout.VERTICAL;
         if (wide) nav.addView(text("TNLOM", 20, TEXT, true));
-        for (int i : new int[] {HOME, CATALOG, MODS, PROFILE, SETTINGS, LOG}) {
+        for (int i : new int[] {HOME, CATALOG, MODS, PACKS, PROFILE, SETTINGS, LOG}) {
             int target = i;
             Button item = new Button(this);
             item.setText(PAGES[i]);
@@ -177,6 +186,7 @@ public class LauncherActivity extends Activity {
         log = null;
         switch (page) {
             case MODS: modsPage(); break;
+            case PACKS: packsPage(); break;
             case PROFILE: profilePage(); break;
             case SETTINGS: settingsPage(); break;
             case LOG: logPage(); break;
@@ -187,12 +197,18 @@ public class LauncherActivity extends Activity {
 
     private void homePage() {
         LinearLayout hero = new LinearLayout(this);
-        hero.setOrientation(LinearLayout.VERTICAL);
+        hero.setOrientation(LinearLayout.HORIZONTAL);
+        hero.setGravity(Gravity.CENTER_VERTICAL);
         hero.setPadding(dp(20), dp(20), dp(20), dp(20));
         hero.setBackground(banner());
-        hero.addView(text("MINECRAFT НА RUST", 11, 0xFFB9AEFF, true));
-        hero.addView(text("Horizon", 36, 0xFFFFFFFF, true));
-        hero.addView(text("Нативный клиент " + VERSION + " на Vulkan", 13, 0xFFC9C4EE, false));
+        hero.addView(new LogoView(this, newYear()), new LinearLayout.LayoutParams(dp(68), dp(68)));
+        LinearLayout words = new LinearLayout(this);
+        words.setOrientation(LinearLayout.VERTICAL);
+        words.setPadding(dp(14), 0, 0, 0);
+        words.addView(text("MINECRAFT НА RUST", 11, 0xFFFFFFFF, true));
+        words.addView(text("Horizon", 34, 0xFFFFFFFF, true));
+        words.addView(text("Нативный клиент " + VERSION + " на Vulkan", 13, 0xFFE3E6F0, false));
+        hero.addView(words);
         add(content, hero, LinearLayout.LayoutParams.WRAP_CONTENT, 0);
 
         boolean allowed = hasAccess();
@@ -255,6 +271,38 @@ public class LauncherActivity extends Activity {
             }
         }
         if (shown == 0) note("Пока ни одного мода.");
+    }
+
+    private void packsPage() {
+        title("Ресурспаки");
+        note("Свои .zip и всё, что поставлено из каталога. Лежат в папке resourcepacks игры.");
+        button(content, "Добавить ресурспак (.zip)", v -> pickPack());
+        button(content, "Ресурспаки из каталога", v -> {
+            kind = "resourcepack";
+            shown = 20;
+            show(CATALOG);
+        });
+        File[] files = packsDir().listFiles();
+        int count = 0;
+        if (files != null) {
+            java.util.Arrays.sort(files);
+            for (File pack : files) {
+                if (!pack.isDirectory() && !pack.getName().toLowerCase(Locale.ROOT).endsWith(".zip")) continue;
+                count++;
+                LinearLayout row = card();
+                row.addView(text(pack.getName(), 15, TEXT, true));
+                Button remove = button(row, "Удалить", v -> new android.app.AlertDialog.Builder(this)
+                        .setMessage("Удалить " + pack.getName() + "?")
+                        .setPositiveButton("Удалить", (d, w) -> {
+                            delete(pack);
+                            show(PACKS);
+                        })
+                        .setNegativeButton("Отмена", null)
+                        .show());
+                remove.setTextColor(BAD);
+            }
+        }
+        if (count == 0) note("Пока ни одного ресурспака.");
     }
 
     private List<Catalog.Project> catalog;
@@ -336,12 +384,13 @@ public class LauncherActivity extends Activity {
         List<Catalog.Project> items = new ArrayList<>();
         String needle = query.toLowerCase(Locale.ROOT);
         for (Catalog.Project p : catalog) {
-            boolean right = kind.isEmpty() || p.kind.equals(kind) || kind.equals("shader") && p.kind.equals("shaderpack");
+            boolean right = kind.isEmpty() || p.kind.equals(kind);
             String hay = (p.id + " " + p.name + " " + p.summary + " " + p.authors).toLowerCase(Locale.ROOT);
             if (right && hay.contains(needle)) items.add(p);
         }
         items.sort(byName ? (a, b) -> a.name.compareToIgnoreCase(b.name)
                 : (a, b) -> Long.compare(b.downloads, a.downloads));
+        results.addView(text("Найдено: " + items.size() + " из " + catalog.size() + " в реестре", 12, MUTED, false));
         if (items.isEmpty()) results.addView(text("Ничего не найдено.", 14, MUTED, false));
         for (Catalog.Project p : items.subList(0, Math.min(shown, items.size()))) project(p);
         if (items.size() > shown) {
@@ -483,12 +532,21 @@ public class LauncherActivity extends Activity {
             toast("Сохранено");
         });
 
+        title("Задержка ввода");
+        note("Выключает VSync, ставит режим показа кадров Mailbox, снимает лимит батарейного режима "
+                + "и ограничивает FPS частотой экрана. Если дальность прорисовки не задана, берётся 8 чанков.");
+        boolean lowLatency = prefs.getBoolean("lowlat", true);
+        button(content, lowLatency ? "Режим малой задержки: включён" : "Режим малой задержки: выключен", v -> {
+            prefs.edit().putBoolean("lowlat", !lowLatency).apply();
+            show(SETTINGS);
+        });
+
         title("Тема");
-        int theme = prefs.getInt("theme", 0);
+        int theme = themeIndex();
         for (int i = 0; i < THEMES.length; i++) {
             int chosen = i;
             Button b = button(content, (i == theme ? "● " : "") + THEMES[i], v -> {
-                prefs.edit().putInt("theme", chosen).apply();
+                prefs.edit().putInt("theme2", chosen).apply();
                 recreate();
             });
             b.setTextColor(COLORS[i][5]);
@@ -534,6 +592,8 @@ public class LauncherActivity extends Activity {
         StringBuilder args = new StringBuilder();
         if (!nick().isEmpty()) args.append("--name ").append(nick()).append(' ');
         String distance = prefs.getString("distance", "");
+        boolean lowLatency = prefs.getBoolean("lowlat", true);
+        if (distance.isEmpty() && lowLatency) distance = "8";
         if (!distance.isEmpty()) args.append("--render-distance ").append(distance).append(' ');
         String server = prefs.getString("server", "");
         if (!server.isEmpty()) args.append("--server ").append(server).append(' ');
@@ -545,7 +605,67 @@ public class LauncherActivity extends Activity {
             toast("Не удалось сохранить настройки: " + e.getMessage());
             return;
         }
+        EditorActivity.ensureDefaults(this);
+        applyLatencyProfile(lowLatency);
         startActivity(new Intent(this, MainActivity.class));
+    }
+
+    /** The display's highest refresh rate, at least 60. */
+    private int maxRefresh() {
+        float best = 60;
+        for (Display.Mode mode : getWindowManager().getDefaultDisplay().getSupportedModes()) {
+            best = Math.max(best, mode.getRefreshRate());
+        }
+        return Math.round(best);
+    }
+
+    /**
+     * The game's own settings for low input lag: no VSync (a queue of frames waiting for the
+     * display), Mailbox presentation (newest frame wins), no battery cap, and no more frames than
+     * the screen shows. The game's home and its game dir are both written, since the game reads
+     * its option files from one of them. Other keys in the files are kept.
+     */
+    private void applyLatencyProfile(boolean on) {
+        File game = new File(getFilesDir(), "game");
+        for (File dir : new File[] {getFilesDir(), game}) {
+            dir.mkdirs();
+            mergeKeys(new File(dir, "options.txt"), on,
+                    "enableVsync", on ? "false" : "true",
+                    "maxFps", String.valueOf(on ? maxRefresh() : 120));
+            mergeKeys(new File(dir, "horizon-graphics.txt"), on,
+                    "presentMode", on ? "mailbox" : "auto",
+                    "batteryMode", "false");
+        }
+    }
+
+    /** Sets `key:value` lines in an options file; creates it only when `create` is set. */
+    private void mergeKeys(File file, boolean create, String... pairs) {
+        if (!file.isFile() && !create) return;
+        List<String> lines = new ArrayList<>();
+        try (java.io.BufferedReader in = new java.io.BufferedReader(new java.io.InputStreamReader(
+                new java.io.FileInputStream(file), StandardCharsets.UTF_8))) {
+            for (String line; (line = in.readLine()) != null; ) lines.add(line);
+        } catch (IOException e) {
+            // A missing file starts empty.
+        }
+        for (int i = 0; i < pairs.length; i += 2) {
+            String entry = pairs[i] + ":" + pairs[i + 1];
+            boolean found = false;
+            for (int n = 0; n < lines.size(); n++) {
+                if (lines.get(n).startsWith(pairs[i] + ":")) {
+                    lines.set(n, entry);
+                    found = true;
+                }
+            }
+            if (!found) lines.add(entry);
+        }
+        StringBuilder text = new StringBuilder();
+        for (String line : lines) text.append(line).append('\n');
+        try (OutputStream out = new FileOutputStream(file)) {
+            out.write(text.toString().getBytes(StandardCharsets.UTF_8));
+        } catch (IOException e) {
+            toast("Не удалось записать " + file.getName() + ": " + e.getMessage());
+        }
     }
 
     private String readArgs() {
@@ -621,22 +741,94 @@ public class LauncherActivity extends Activity {
         return shape;
     }
 
-    /** The banner: the theme's gradient with a pink glow in one corner and a blue one in the other. */
+    /** The banner: the theme's gradient, with snow on the New Year one. */
     private Drawable banner() {
         GradientDrawable base = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
                 new int[] {c[7], c[8]});
         base.setCornerRadius(dp(20));
-        return new LayerDrawable(new Drawable[] {base, glow(0x66EC4899, 0.95f, 0.1f), glow(0x5538BDF8, 0.55f, 1f)});
+        if (!newYear()) return base;
+        return new LayerDrawable(new Drawable[] {base,
+                new SnowDrawable(getResources().getDisplayMetrics().density)});
     }
 
-    private GradientDrawable glow(int color, float x, float y) {
-        GradientDrawable glow = new GradientDrawable();
-        glow.setCornerRadius(dp(20));
-        glow.setGradientType(GradientDrawable.RADIAL_GRADIENT);
-        glow.setGradientCenter(x, y);
-        glow.setGradientRadius(dp(160));
-        glow.setColors(new int[] {color, color & 0x00FFFFFF});
-        return glow;
+    /** The saved theme; until one is chosen, New Year in December and January, else the plain one. */
+    private int themeIndex() {
+        if (prefs.contains("theme2")) return Math.min(prefs.getInt("theme2", 0), COLORS.length - 1);
+        int month = Calendar.getInstance().get(Calendar.MONTH);
+        return month == Calendar.DECEMBER || month == Calendar.JANUARY ? 1 : 0;
+    }
+
+    private boolean newYear() {
+        return themeIndex() == 1;
+    }
+
+    /** The app's logo: a cube standing on the horizon; with a Santa hat in the New Year theme. */
+    private static final class LogoView extends View {
+        private final boolean hat;
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Path path = new Path();
+
+        LogoView(Context context, boolean hat) {
+            super(context);
+            this.hat = hat;
+        }
+
+        private void poly(Canvas canvas, int color, float... xy) {
+            path.reset();
+            path.moveTo(xy[0], xy[1]);
+            for (int i = 2; i < xy.length; i += 2) path.lineTo(xy[i], xy[i + 1]);
+            path.close();
+            paint.setColor(color);
+            canvas.drawPath(path, paint);
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            float scale = Math.min(getWidth(), getHeight()) / 108f;
+            canvas.save();
+            canvas.scale(scale, scale);
+            paint.setStyle(Paint.Style.FILL);
+            poly(canvas, hat ? 0xFF3DBE85 : 0xFF86A5FF, 54, 26, 74.78f, 38, 54, 50, 33.22f, 38);
+            poly(canvas, hat ? 0xFF22915F : 0xFF5476E8, 54, 50, 74.78f, 38, 74.78f, 62, 54, 74);
+            poly(canvas, hat ? 0xFF176B46 : 0xFF3A55B8, 54, 50, 33.22f, 38, 33.22f, 62, 54, 74);
+            paint.setColor(hat ? 0xFFF5C451 : 0xFFFFB86B);
+            canvas.drawRoundRect(30, 79, 78, 83, 2, 2, paint);
+            if (hat) {
+                poly(canvas, 0xFFE5484D, 40, 33, 54, 10, 68, 33);
+                paint.setColor(0xFFFFFFFF);
+                canvas.drawRoundRect(37, 30, 71, 36, 3, 3, paint);
+                canvas.drawCircle(54, 9, 4.5f, paint);
+            }
+            canvas.restore();
+        }
+    }
+
+    /** Fixed snowfall for the New Year banner. */
+    private static final class SnowDrawable extends Drawable {
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final float density;
+        private final float[] flakes = new float[60 * 3];
+
+        SnowDrawable(float density) {
+            this.density = density;
+            Random random = new Random(14);
+            for (int i = 0; i < flakes.length; i++) flakes[i] = random.nextFloat();
+        }
+
+        @Override
+        public void draw(Canvas canvas) {
+            Rect b = getBounds();
+            for (int i = 0; i < flakes.length; i += 3) {
+                paint.setColor(0xFFFFFFFF);
+                paint.setAlpha(70 + (int) (flakes[i + 2] * 150));
+                canvas.drawCircle(b.left + flakes[i] * b.width(), b.top + flakes[i + 1] * b.height(),
+                        (0.8f + flakes[i + 2] * 2.2f) * density, paint);
+            }
+        }
+
+        @Override public void setAlpha(int alpha) { }
+        @Override public void setColorFilter(ColorFilter filter) { }
+        @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
     }
 
     private LinearLayout card() {
@@ -693,37 +885,51 @@ public class LauncherActivity extends Activity {
         startActivityForResult(intent, PICK_MOD);
     }
 
-    /** Copies a package into the game's mods folder; the game's Mods screen turns it on. */
-    private void addMod(Uri uri) {
+    private void pickPack() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        startActivityForResult(intent, PICK_PACK);
+    }
+
+    private File packsDir() {
+        return new File(getFilesDir(), "game/resourcepacks");
+    }
+
+    /** Copies a package into one of the game's folders; the game's own screens turn it on. */
+    private void addPackage(Uri uri, File dir, String ext, int after, String done) {
         String name = null;
         try (Cursor cursor = getContentResolver().query(
                 uri, new String[] {OpenableColumns.DISPLAY_NAME}, null, null, null)) {
             if (cursor != null && cursor.moveToFirst()) name = cursor.getString(0);
         }
-        if (name == null || !name.endsWith(".hmod") || name.contains("/")) {
-            toast("Нужен файл с расширением .hmod");
+        if (name == null || !name.toLowerCase(Locale.ROOT).endsWith(ext) || name.contains("/")) {
+            toast("Нужен файл с расширением " + ext);
             return;
         }
-        File mods = modsDir();
-        if (!mods.isDirectory() && !mods.mkdirs()) {
-            toast("Не удалось создать папку модов");
+        if (!dir.isDirectory() && !dir.mkdirs()) {
+            toast("Не удалось создать папку " + dir.getName());
             return;
         }
         byte[] buffer = new byte[1 << 16];
         try (InputStream in = getContentResolver().openInputStream(uri);
-             OutputStream out = new FileOutputStream(new File(mods, name))) {
+             OutputStream out = new FileOutputStream(new File(dir, name))) {
             for (int n; (n = in.read(buffer)) > 0; ) out.write(buffer, 0, n);
-            show(MODS);
-            toast("Мод " + name + " добавлен. Включи его в игре: Options → Mods.");
+            show(after);
+            toast(name + " добавлен. " + done);
         } catch (IOException e) {
-            toast("Не удалось добавить мод: " + e.getMessage());
+            toast("Не удалось добавить: " + e.getMessage());
         }
     }
 
     @Override
     protected void onActivityResult(int request, int result, Intent data) {
         if (request == PICK_MOD && result == RESULT_OK && data != null) {
-            addMod(data.getData());
+            addPackage(data.getData(), modsDir(), ".hmod", MODS, "Включи его в игре: Options → Mods.");
+            return;
+        }
+        if (request == PICK_PACK && result == RESULT_OK && data != null) {
+            addPackage(data.getData(), packsDir(), ".zip", PACKS, "Включи его в игре: Options → Resource Packs.");
             return;
         }
         if (request != PICK_ZIP || result != RESULT_OK || data == null) return;
@@ -857,8 +1063,8 @@ public class LauncherActivity extends Activity {
 
     /** The last 16 KB of the game's log. */
     private String tail() {
-        File file = new File(shared, "log.txt");
-        if (!file.isFile()) file = new File(getFilesDir(), "log.txt");
+        File file = new File(getFilesDir(), "log.txt");
+        if (!file.isFile()) file = new File(shared, "log.txt");
         try (RandomAccessFile in = new RandomAccessFile(file, "r")) {
             byte[] bytes = new byte[(int) Math.min(in.length(), 16384)];
             in.seek(in.length() - bytes.length);

@@ -7,6 +7,7 @@
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
     <application android:label="Horizon" android:hasCode="true"
+        android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher"
         android:requestLegacyExternalStorage="true" android:extractNativeLibs="true">
         <activity android:name=".LauncherActivity" android:exported="true"
             android:theme="@android:style/Theme.DeviceDefault.NoActionBar">

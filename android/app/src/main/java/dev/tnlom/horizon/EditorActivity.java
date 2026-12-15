@@ -2,6 +2,7 @@ package dev.tnlom.horizon;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.os.Bundle;
@@ -180,9 +181,9 @@ public class EditorActivity extends Activity {
         return new File(getFilesDir(), "touch.json");
     }
 
-    private void reset() {
-        items.clear();
-        selected = null;
+    /** The minimum on screen: stick, jump, hit, use, pause, inventory. Sprint and sneak start hidden. */
+    private static List<Item> defaultItems() {
+        List<Item> list = new ArrayList<>();
         for (int i = 0; i < CONTROLS; i++) {
             if (NAMES[i] == null) continue;
             Item item = new Item();
@@ -191,7 +192,26 @@ public class EditorActivity extends Activity {
             item.x = DEFAULTS[i][0];
             item.y = DEFAULTS[i][1];
             item.size = DEFAULTS[i][2];
-            items.add(item);
+            item.hidden = i == 1 || i == 3;
+            list.add(item);
+        }
+        return list;
+    }
+
+    private void reset() {
+        items.clear();
+        selected = null;
+        items.addAll(defaultItems());
+    }
+
+    /** First start: writes the minimal layout, so the game does not show every button. */
+    static void ensureDefaults(Context context) {
+        File file = new File(context.getFilesDir(), "touch.json");
+        if (file.isFile()) return;
+        try (OutputStream out = new FileOutputStream(file)) {
+            out.write(toJson(defaultItems()).toString().getBytes(StandardCharsets.UTF_8));
+        } catch (IOException | JSONException e) {
+            // The game then uses its own layout.
         }
     }
 
@@ -233,28 +253,32 @@ public class EditorActivity extends Activity {
     }
 
     /** The three control schemes get the same layout; the game on Android uses the first. */
+    private static JSONObject toJson(List<Item> items) throws JSONException {
+        JSONArray visibility = new JSONArray();
+        JSONArray row = new JSONArray();
+        for (int i = 0; i < CONTROLS; i++) {
+            visibility.put(0);
+            row.put(placement(DEFAULTS[i][0], DEFAULTS[i][1], DEFAULTS[i][2], 0.65f));
+        }
+        JSONArray custom = new JSONArray();
+        for (Item item : items) {
+            JSONObject at = placement(item.x, item.y, item.size, item.opacity);
+            if (item.control >= 0) {
+                row.put(item.control, at);
+                visibility.put(item.control, item.hidden ? HIDDEN : 0);
+            } else {
+                custom.put(new JSONObject().put("key", item.key)
+                        .put("layouts", new JSONArray().put(at).put(at).put(at)));
+            }
+        }
+        return new JSONObject().put("button_visibility", visibility)
+                .put("layouts", new JSONArray().put(row).put(row).put(row))
+                .put("custom_buttons", custom);
+    }
+
     private boolean save() {
         try {
-            JSONArray visibility = new JSONArray();
-            JSONArray row = new JSONArray();
-            for (int i = 0; i < CONTROLS; i++) {
-                visibility.put(0);
-                row.put(placement(DEFAULTS[i][0], DEFAULTS[i][1], DEFAULTS[i][2], 0.65f));
-            }
-            JSONArray custom = new JSONArray();
-            for (Item item : items) {
-                JSONObject at = placement(item.x, item.y, item.size, item.opacity);
-                if (item.control >= 0) {
-                    row.put(item.control, at);
-                    visibility.put(item.control, item.hidden ? HIDDEN : 0);
-                } else {
-                    custom.put(new JSONObject().put("key", item.key)
-                            .put("layouts", new JSONArray().put(at).put(at).put(at)));
-                }
-            }
-            JSONObject json = new JSONObject().put("button_visibility", visibility)
-                    .put("layouts", new JSONArray().put(row).put(row).put(row))
-                    .put("custom_buttons", custom);
+            JSONObject json = toJson(items);
             try (OutputStream out = new FileOutputStream(file())) {
                 out.write(json.toString().getBytes(StandardCharsets.UTF_8));
             }

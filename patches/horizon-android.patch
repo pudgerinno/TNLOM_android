@@ -140,7 +140,7 @@ new file mode 100644
 index 0000000000..63e326dc1b
 --- /dev/null
 +++ b/crates/horizon-android/src/lib.rs
-@@ -0,0 +1,64 @@
+@@ -0,0 +1,63 @@
 +//! NativeActivity entry. Android starts `android_main` on its own thread;
 +//! it hands the app to winit's event loop (via `horizon_client::platform_loop`)
 +//! and runs the normal game entry.
@@ -158,11 +158,10 @@ index 0000000000..63e326dc1b
 +const SHARED: &str = "/sdcard/Horizon";
 +
 +/// Android discards stdout and stderr, where the game reports why it stops. Send both to
-+/// `/sdcard/Horizon/log.txt`, or to the app's private dir if shared storage is not writable.
++/// `log.txt` in the app's private dir: writes to shared storage go through a slow file layer and
++/// would stall the frame whenever the game logs. The launcher's Log page reads this file.
 +fn redirect_output(files: &std::path::Path) {
-+    let _ = std::fs::create_dir_all(SHARED);
-+    let log = std::fs::File::create(format!("{SHARED}/log.txt"))
-+        .or_else(|_| std::fs::File::create(files.join("log.txt")));
++    let log = std::fs::File::create(files.join("log.txt"));
 +    let Ok(log) = log else { return };
 +    // SAFETY: both targets are the process's standard descriptors, and `log` is open.
 +    unsafe {
@@ -425,7 +424,7 @@ index 59ea567278..60876ac5bb 100644
          // nothing, as when controllers are off, so a pad's events can't disagree with what the
          // source answers.
 -        if !self.settings.controller.enabled || self.input_source.is_some() {
-+        if (!self.settings.controller.enabled && !cfg!(target_os = "android"))
++        if self.pad_path_off()
 +            || self.input_source.is_some()
 +        {
              self.pad_output_off();
@@ -476,7 +475,7 @@ new file mode 100644
 index 0000000000..65a48bf4d2
 --- /dev/null
 +++ b/crates/horizon-client/src/game/interface/touch_input.rs
-@@ -0,0 +1,185 @@
+@@ -0,0 +1,223 @@
 +//! On-screen controls on Android: fingers drive `TouchControls`, whose state joins the
 +//! controller path. Attack and use act on the crosshair.
 +use super::*;
@@ -484,6 +483,10 @@ index 0000000000..65a48bf4d2
 +use winit::keyboard::{KeyCode, NativeKeyCode, PhysicalKey};
 +use horizon_client_render::touch::{self, Control, TouchControls, layout};
 +use winit::event::{Touch, TouchPhase};
++use std::sync::atomic::{AtomicBool, Ordering};
++
++/// A real gamepad was used (a stick moved, a button pressed) and no finger touched since.
++static REAL_PAD: AtomicBool = AtomicBool::new(false);
 +
 +/// `Entity.turn` units (0.15 degrees each) for a swipe across the screen's whole width.
 +const SWIPE_TURN: f64 = 1700.0;
@@ -510,6 +513,37 @@ index 0000000000..65a48bf4d2
 +}
 +
 +impl Game<'_> {
++    /// A finger touched the screen: the person is on the touchscreen, not a gamepad.
++    pub(in crate::game) fn finger_used(&self) {
++        REAL_PAD.store(false, Ordering::Relaxed);
++    }
++
++    /// Whether the controller path should run. On Android that is while fingers play with the
++    /// on-screen controls, or after a real gamepad was used; menus otherwise take taps as a
++    /// mouse, so buttons work and the game does not think a pad is always connected.
++    pub(in crate::game) fn android_pad_wanted(&self) -> bool {
++        if !cfg!(target_os = "android") {
++            return false;
++        }
++        #[cfg(target_os = "android")]
++        if winit::platform::android::JOYSTICK
++            .iter()
++            .any(|slot| f32::from_bits(slot.load(Ordering::Relaxed)).abs() > 0.4)
++        {
++            REAL_PAD.store(true, Ordering::Relaxed);
++        }
++        self.touch_playing() || REAL_PAD.load(Ordering::Relaxed)
++    }
++
++    /// The controller path is off: not on Android, controllers disabled; on Android, see above.
++    pub(in crate::game) fn pad_path_off(&self) -> bool {
++        if cfg!(target_os = "android") {
++            !self.android_pad_wanted()
++        } else {
++            !self.settings.controller.enabled
++        }
++    }
++
 +    /// Whether fingers play the game now, not a menu.
 +    pub(in crate::game) fn touch_playing(&self) -> bool {
 +        cfg!(target_os = "android")
@@ -624,6 +658,9 @@ index 0000000000..65a48bf4d2
 +            PhysicalKey::Code(KeyCode::ArrowRight) => Button::DPadRight,
 +            _ => return false,
 +        };
++        if matches!(key, PhysicalKey::Unidentified(_)) {
++            REAL_PAD.store(true, Ordering::Relaxed);
++        }
 +        self.pad.keys.set(button, down);
 +        true
 +    }
@@ -705,13 +742,14 @@ diff --git a/crates/horizon-client/src/game/runtime/window_handler.rs b/crates/h
 index e230325f5b..ca696197c4 100644
 --- a/crates/horizon-client/src/game/runtime/window_handler.rs
 +++ b/crates/horizon-client/src/game/runtime/window_handler.rs
-@@ -642,6 +642,41 @@ impl ApplicationHandler for Game<'_> {
+@@ -642,6 +642,42 @@ impl ApplicationHandler for Game<'_> {
          self.previous = Instant::now();
      }
      fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
 +        // Phase-1 touch input: a single finger acts as the mouse (menus, taps).
 +        // Full on-screen controls come from `horizon_client_render::touch`.
 +        if let WindowEvent::Touch(touch) = &event {
++            self.finger_used();
 +            if self.touch_playing() {
 +                self.touch_play(touch);
 +                return;

@@ -62,6 +62,16 @@ final class Catalog {
         }
     }
 
+    /** The registry's kind in one spelling, so "resource-pack", "resourcepacks" and "shaderpack" all match. */
+    static String norm(String kind) {
+        String k = kind == null ? "" : kind.toLowerCase(Locale.ROOT).replaceAll("[-_ ]", "");
+        if (k.equals("resourcepack") || k.equals("resourcepacks") || k.equals("texturepack")
+                || k.equals("texturepacks")) return "resourcepack";
+        if (k.equals("shader") || k.equals("shaders") || k.equals("shaderpack")
+                || k.equals("shaderpacks")) return "shader";
+        return kind == null ? "" : kind;
+    }
+
     static List<Project> fetch(File cache) throws IOException, JSONException {
         byte[] data;
         try {
@@ -104,7 +114,7 @@ final class Catalog {
             if (p == null) continue;
             Project project = new Project();
             project.id = p.optString("id");
-            project.kind = p.optString("kind");
+            project.kind = norm(p.optString("kind"));
             project.name = p.optString("name", project.id);
             project.summary = p.optString("summary");
             project.icon = p.optString("icon");
