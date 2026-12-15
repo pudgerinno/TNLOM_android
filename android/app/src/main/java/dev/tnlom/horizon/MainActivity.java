@@ -1,6 +1,8 @@
 package dev.tnlom.horizon;
 
 import android.app.NativeActivity;
+import android.content.Intent;
+import android.os.Build;
 import android.os.Bundle;
 import android.view.Display;
 import android.view.WindowManager;
@@ -12,6 +14,29 @@ public class MainActivity extends NativeActivity {
         super.onCreate(state);
         hideSystemBars();
         preferHighestRefreshRate();
+        keepProcessAlive(true);
+    }
+
+    @Override
+    protected void onDestroy() {
+        keepProcessAlive(false);
+        super.onDestroy();
+    }
+
+    /** A foreground service makes Android keep the minimised game instead of stopping it. */
+    private void keepProcessAlive(boolean on) {
+        Intent service = new Intent(this, KeepAliveService.class);
+        try {
+            if (!on) {
+                stopService(service);
+            } else if (Build.VERSION.SDK_INT >= 26) {
+                startForegroundService(service);
+            } else {
+                startService(service);
+            }
+        } catch (RuntimeException e) {
+            // Without the service the game still runs; it may just be stopped sooner in the background.
+        }
     }
 
     @Override

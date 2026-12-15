@@ -38,6 +38,16 @@ import android.graphics.drawable.LayerDrawable;
 import android.text.InputFilter;
 import android.text.InputType;
 import android.view.Display;
+import android.content.res.ColorStateList;
+import android.graphics.drawable.RippleDrawable;
+import android.view.inputmethod.EditorInfo;
+import android.widget.CompoundButton;
+import android.widget.ProgressBar;
+import android.widget.Switch;
+import java.util.zip.ZipFile;
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
 import android.view.Gravity;
 import android.widget.EditText;
 import android.widget.HorizontalScrollView;
@@ -111,35 +121,41 @@ public class LauncherActivity extends Activity {
 
         nav = new LinearLayout(this);
         nav.setOrientation(wide ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
-        nav.setPadding(dp(10), dp(10), dp(10), dp(10));
-        View bar;
-        if (wide) {
-            ScrollView side = new ScrollView(this);
-            side.addView(nav);
-            bar = side;
-        } else {
-            HorizontalScrollView top = new HorizontalScrollView(this);
-            top.setHorizontalScrollBarEnabled(false);
-            top.addView(nav);
-            bar = top;
-        }
-        bar.setBackgroundColor(c[1]);
-        root.addView(bar, wide
-                ? new LinearLayout.LayoutParams(dp(170), LinearLayout.LayoutParams.MATCH_PARENT)
-                : new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
-                        LinearLayout.LayoutParams.WRAP_CONTENT));
+        nav.setBackgroundColor(c[1]);
+        nav.setGravity(wide ? Gravity.CENTER_HORIZONTAL : Gravity.CENTER);
+        nav.setPadding(dp(6), dp(8), dp(6), dp(8));
 
         content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
-        content.setPadding(dp(16), dp(16), dp(16), dp(24));
+        content.setPadding(dp(18), dp(18), dp(18), dp(28));
         scroll = new ScrollView(this);
+        scroll.setVerticalScrollBarEnabled(false);
         scroll.addView(content);
-        root.addView(scroll, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.MATCH_PARENT));
+        LinearLayout.LayoutParams body = wide
+                ? new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1)
+                : new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1);
+        if (wide) {
+            ScrollView rail = new ScrollView(this);
+            rail.setBackgroundColor(c[1]);
+            rail.addView(nav);
+            root.addView(rail, new LinearLayout.LayoutParams(dp(88), LinearLayout.LayoutParams.MATCH_PARENT));
+            root.addView(scroll, body);
+        } else {
+            root.addView(scroll, body);
+            root.addView(nav, new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        }
 
-        getWindow().setStatusBarColor(c[1]);
-        getWindow().setNavigationBarColor(c[0]);
+        getWindow().setStatusBarColor(c[0]);
+        getWindow().setNavigationBarColor(c[1]);
         setContentView(root);
+        // The game keeps its process alive with a notification; Android 13 asks for it once.
+        if (Build.VERSION.SDK_INT >= 33 && !prefs.getBoolean("askedNotifications", false)
+                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED) {
+            prefs.edit().putBoolean("askedNotifications", true).apply();
+            requestPermissions(new String[] {Manifest.permission.POST_NOTIFICATIONS}, 7);
+        }
     }
 
     @Override
@@ -164,21 +180,29 @@ public class LauncherActivity extends Activity {
         page = next;
         nav.removeAllViews();
         boolean wide = nav.getOrientation() == LinearLayout.VERTICAL;
-        if (wide) nav.addView(text("TNLOM", 20, TEXT, true));
-        for (int i : new int[] {HOME, CATALOG, MODS, PACKS, PROFILE, SETTINGS, LOG}) {
-            int target = i;
-            Button item = new Button(this);
-            item.setText(PAGES[i]);
-            item.setAllCaps(false);
-            item.setTextColor(i == page ? TEXT : MUTED);
-            item.setBackground(shape(i == page ? (c[5] & 0x00FFFFFF) | 0x33000000 : 0,
-                    i == page ? c[5] : 0, 12));
+        // Profile and log live under Settings.
+        int lit = page == PROFILE || page == LOG ? SETTINGS : page;
+        int[][] tabs = {{HOME, 0}, {CATALOG, 1}, {MODS, 2}, {PACKS, 3}, {SETTINGS, 4}};
+        String[] names = {"Игра", "Каталог", "Моды", "Паки", "Настройки"};
+        for (int[] tab : tabs) {
+            int target = tab[0];
+            LinearLayout item = new LinearLayout(this);
+            item.setOrientation(LinearLayout.VERTICAL);
+            item.setGravity(Gravity.CENTER_HORIZONTAL);
+            item.setPadding(0, dp(4), 0, dp(4));
+            item.setBackground(ripple(null, 14));
+            NavIcon icon = new NavIcon(this, tab[1], target == lit, c[5]);
+            item.addView(icon, new LinearLayout.LayoutParams(dp(56), dp(30)));
+            TextView label = text(names[tab[1]], 11, target == lit ? TEXT : MUTED, target == lit);
+            label.setGravity(Gravity.CENTER);
+            label.setSingleLine(true);
+            item.addView(label);
             item.setOnClickListener(v -> show(target));
-            if (wide) item.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
-            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
-                    wide ? LinearLayout.LayoutParams.MATCH_PARENT : LinearLayout.LayoutParams.WRAP_CONTENT,
-                    dp(44));
-            params.setMargins(0, dp(4), wide ? 0 : dp(4), 0);
+            LinearLayout.LayoutParams params = wide
+                    ? new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
+                            LinearLayout.LayoutParams.WRAP_CONTENT)
+                    : new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1);
+            if (wide) params.bottomMargin = dp(6);
             nav.addView(item, params);
         }
         content.removeAllViews();
@@ -187,7 +211,7 @@ public class LauncherActivity extends Activity {
         switch (page) {
             case MODS: modsPage(); break;
             case PACKS: packsPage(); break;
-            case PROFILE: profilePage(); break;
+            case PROFILE:
             case SETTINGS: settingsPage(); break;
             case LOG: logPage(); break;
             case CATALOG: catalogPage(); break;
@@ -199,50 +223,57 @@ public class LauncherActivity extends Activity {
         LinearLayout hero = new LinearLayout(this);
         hero.setOrientation(LinearLayout.HORIZONTAL);
         hero.setGravity(Gravity.CENTER_VERTICAL);
-        hero.setPadding(dp(20), dp(20), dp(20), dp(20));
+        hero.setPadding(dp(22), dp(24), dp(22), dp(24));
         hero.setBackground(banner());
-        hero.addView(new LogoView(this, newYear()), new LinearLayout.LayoutParams(dp(68), dp(68)));
+        hero.addView(new LogoView(this, newYear()), new LinearLayout.LayoutParams(dp(72), dp(72)));
         LinearLayout words = new LinearLayout(this);
         words.setOrientation(LinearLayout.VERTICAL);
-        words.setPadding(dp(14), 0, 0, 0);
-        words.addView(text("MINECRAFT НА RUST", 11, 0xFFFFFFFF, true));
+        words.setPadding(dp(16), 0, 0, 0);
+        words.addView(text("MINECRAFT НА RUST", 11, 0xCCFFFFFF, true));
         words.addView(text("Horizon", 34, 0xFFFFFFFF, true));
-        words.addView(text("Нативный клиент " + VERSION + " на Vulkan", 13, 0xFFE3E6F0, false));
+        words.addView(text("Нативный клиент " + VERSION + " на Vulkan", 13, 0xDDFFFFFF, false));
         hero.addView(words);
         add(content, hero, LinearLayout.LayoutParams.WRAP_CONTENT, 0);
 
         boolean allowed = hasAccess();
         boolean ready = allowed && new File(shared, VERSION + "/horizon-resources.json").isFile();
         LinearLayout who = card();
-        who.addView(text(nick().isEmpty() ? "Player" : nick(), 18, TEXT, true));
+        LinearLayout line = new LinearLayout(this);
+        line.setGravity(Gravity.CENTER_VERTICAL);
+        String shownName = nick().isEmpty() ? "Player" : nick();
+        TextView avatar = text(shownName.substring(0, 1).toUpperCase(Locale.ROOT), 20, 0xFFFFFFFF, true);
+        avatar.setGravity(Gravity.CENTER);
+        avatar.setBackground(shape(c[5], 0, 26));
+        line.addView(avatar, new LinearLayout.LayoutParams(dp(52), dp(52)));
+        LinearLayout who2 = new LinearLayout(this);
+        who2.setOrientation(LinearLayout.VERTICAL);
+        who2.setPadding(dp(14), 0, 0, 0);
+        who2.addView(text(shownName, 18, TEXT, true));
         String server = prefs.getString("server", "");
-        who.addView(text("Версия " + VERSION + (server.isEmpty() ? "" : " · сервер " + server), 13, MUTED, false));
+        who2.addView(text("Версия " + VERSION + (server.isEmpty() ? "" : " · сервер " + server), 13, MUTED, false));
+        line.addView(who2);
+        who.addView(line);
+        status = text(importing ? "Распаковываю..." : !allowed ? "Нужен доступ ко всем файлам"
+                : ready ? "Всё готово к запуску" : "Нет ресурсов: импортируй Horizon-" + VERSION + ".zip",
+                13, ready && !importing ? OK : WARN, true);
+        status.setPadding(0, dp(12), 0, 0);
+        who.addView(status);
 
-        LinearLayout state = card();
-        status = text(importing ? "Распаковываю..." : !allowed ? "Нужен доступ ко всем файлам."
-                : ready ? "Всё готово к запуску." : "Нет ресурсов: импортируй Horizon-" + VERSION + ".zip.",
-                14, ready && !importing ? OK : WARN, false);
-        state.addView(status);
-
-        Button play = button(content, "ИГРАТЬ", v -> play());
-        play.setTextSize(18);
-        play.setTypeface(Typeface.DEFAULT_BOLD);
-        GradientDrawable fill = new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
-                new int[] {c[5], c[6]});
-        fill.setCornerRadius(dp(16));
-        play.setBackground(fill);
+        Button play = primary(content, "▶   ИГРАТЬ", v -> play(), 62);
         enable(play, ready && !importing);
 
         if (!allowed) button(content, "Дать доступ к файлам", v -> requestAccess());
-        button(content, "Настроить кнопки на экране",
+        LinearLayout pair = new LinearLayout(this);
+        Button buttons = half(pair, "Кнопки на экране",
                 v -> startActivity(new Intent(this, EditorActivity.class)));
-        enable(button(content, "Импортировать ресурсы (.zip)", v -> pickZip()), allowed && !importing);
+        Button resources = half(pair, "Импорт ресурсов", v -> pickZip());
+        enable(resources, allowed && !importing);
+        add(content, pair, LinearLayout.LayoutParams.WRAP_CONTENT, 4);
     }
 
     private void modsPage() {
-        title("Моды Horizon");
-        note("Здесь свои .hmod и всё установленное; готовые моды есть в разделе «Каталог». Моды .jar (Fabric, Forge) не работают.");
-        button(content, "Добавить мод (.hmod)", v -> pickMod());
+        title("Моды", "Свои .hmod и всё установленное. Готовые моды ищи в «Каталоге». Моды .jar (Fabric, Forge) не работают.");
+        button(content, "＋  Добавить мод (.hmod)", v -> pickMod());
         File[] files = modsDir().listFiles();
         int shown = 0;
         if (files != null) {
@@ -252,8 +283,13 @@ public class LauncherActivity extends Activity {
                 if (!mod.isDirectory() && !mod.getName().endsWith(".hmod")) continue;
                 shown++;
                 LinearLayout row = card();
-                row.addView(text(mod.getName(), 15, TEXT, true));
-                Button remove = button(row, "Удалить", v -> new android.app.AlertDialog.Builder(this)
+                LinearLayout head = new LinearLayout(this);
+                head.setGravity(Gravity.CENTER_VERTICAL);
+                TextView name = text(mod.getName().replaceAll("\\.hmod$", ""), 16, TEXT, true);
+                head.addView(name, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+                head.addView(label(mod.isDirectory() ? "папка" : sizeText(mod.length()), MUTED));
+                row.addView(head);
+                Button remove = danger(row, "Удалить", v -> new android.app.AlertDialog.Builder(this)
                         .setMessage("Удалить " + mod.getName() + "?")
                         .setPositiveButton("Удалить", (d, w) -> {
                             delete(mod);
@@ -267,42 +303,251 @@ public class LauncherActivity extends Activity {
                         })
                         .setNegativeButton("Отмена", null)
                         .show());
-                remove.setTextColor(BAD);
             }
         }
-        if (shown == 0) note("Пока ни одного мода.");
+        if (shown == 0) empty("Пока ни одного мода", "Добавь свой файл или поставь мод из каталога.");
+    }
+
+    /** What the launcher shows of one resource pack. */
+    private static final class PackInfo {
+        String name, desc;
+        Bitmap icon;
+        long size;
+        boolean valid;
+    }
+
+    private final Map<String, PackInfo> packInfo = new java.util.concurrent.ConcurrentHashMap<>();
+
+    private static String packKey(File pack) {
+        return pack.getAbsolutePath() + "|" + pack.lastModified() + "|" + pack.length();
+    }
+
+    private static byte[] readAll(InputStream in, int limit) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buffer = new byte[1 << 14];
+        for (int n; (n = in.read(buffer)) > 0; ) {
+            if (out.size() + n > limit) throw new IOException("слишком большой файл");
+            out.write(buffer, 0, n);
+        }
+        return out.toByteArray();
+    }
+
+    /** Text of a pack.mcmeta description: a string, or a text component with parts. */
+    private static String plain(Object value) {
+        if (value == null) return "";
+        if (value instanceof JSONObject) {
+            JSONObject o = (JSONObject) value;
+            return o.optString("text") + plain(o.opt("extra"));
+        }
+        if (value instanceof JSONArray) {
+            StringBuilder sb = new StringBuilder();
+            JSONArray a = (JSONArray) value;
+            for (int i = 0; i < a.length(); i++) sb.append(plain(a.opt(i)));
+            return sb.toString();
+        }
+        return String.valueOf(value);
+    }
+
+    /** Reads the name, description and icon of a pack; slow for big zips, so not on the UI thread. */
+    private PackInfo inspect(File pack) {
+        PackInfo info = new PackInfo();
+        info.name = pack.getName().replaceAll("(?i)\\.zip$", "");
+        info.size = pack.isDirectory() ? 0 : pack.length();
+        byte[] meta = null, png = null;
+        try {
+            if (pack.isDirectory()) {
+                File m = new File(pack, "pack.mcmeta"), p = new File(pack, "pack.png");
+                if (m.isFile()) try (InputStream in = new java.io.FileInputStream(m)) { meta = readAll(in, 1 << 16); }
+                if (p.isFile()) try (InputStream in = new java.io.FileInputStream(p)) { png = readAll(in, 4 << 20); }
+            } else {
+                try (ZipFile zip = new ZipFile(pack)) {
+                    ZipEntry m = zip.getEntry("pack.mcmeta"), p = zip.getEntry("pack.png");
+                    if (m != null) try (InputStream in = zip.getInputStream(m)) { meta = readAll(in, 1 << 16); }
+                    if (p != null) try (InputStream in = zip.getInputStream(p)) { png = readAll(in, 4 << 20); }
+                }
+            }
+        } catch (IOException | RuntimeException e) {
+            // A broken archive shows up as not a pack.
+        }
+        if (meta != null) {
+            try {
+                String json = new String(meta, StandardCharsets.UTF_8).replace("\uFEFF", "");
+                JSONObject root = new JSONObject(json).getJSONObject("pack");
+                info.desc = plain(root.opt("description")).replaceAll("§.", "").trim();
+                info.valid = true;
+            } catch (JSONException e) {
+                info.valid = false;
+            }
+        }
+        if (png != null) info.icon = BitmapFactory.decodeByteArray(png, 0, png.length);
+        return info;
+    }
+
+    private File optionsFile() {
+        return new File(getFilesDir(), "game/options.txt");
+    }
+
+    /** The game's enabled packs, lowest priority first, as in options.txt (`file/NAME`, `vanilla`). */
+    private List<String> enabledPacks() {
+        List<String> list = new ArrayList<>();
+        try (java.io.BufferedReader in = new java.io.BufferedReader(new java.io.InputStreamReader(
+                new java.io.FileInputStream(optionsFile()), StandardCharsets.UTF_8))) {
+            for (String line; (line = in.readLine()) != null; ) {
+                if (!line.startsWith("resourcePacks:")) continue;
+                JSONArray array = new JSONArray(line.substring("resourcePacks:".length()));
+                for (int i = 0; i < array.length(); i++) list.add(array.getString(i));
+            }
+        } catch (IOException | JSONException e) {
+            // No options yet: only the built-in pack.
+        }
+        if (!list.contains("vanilla")) list.add(0, "vanilla");
+        return list;
+    }
+
+    private void saveEnabledPacks(List<String> list) {
+        // org.json writes "/" as "\/", which is valid but not what the game writes itself.
+        String json = new JSONArray(list).toString().replace("\\/", "/");
+        new File(getFilesDir(), "game").mkdirs();
+        mergeKeys(optionsFile(), true, "resourcePacks", json);
+    }
+
+    private void movePack(String id, int direction) {
+        List<String> list = enabledPacks();
+        int at = list.indexOf(id);
+        int to = at + direction;
+        while (to > 0 && to < list.size() && !list.get(to).startsWith("file/")) to += direction;
+        if (at < 1 || to < 1 || to >= list.size()) return;
+        java.util.Collections.swap(list, at, to);
+        saveEnabledPacks(list);
     }
 
     private void packsPage() {
-        title("Ресурспаки");
-        note("Свои .zip и всё, что поставлено из каталога. Лежат в папке resourcepacks игры.");
-        button(content, "Добавить ресурспак (.zip)", v -> pickPack());
-        button(content, "Ресурспаки из каталога", v -> {
+        title("Ресурспаки", "Включай, расставляй по приоритету и удаляй. Изменения применятся при следующем запуске игры.");
+        LinearLayout pair = new LinearLayout(this);
+        half(pair, "＋  Добавить .zip", v -> pickPack());
+        int inCatalog = 0;
+        if (catalog != null) for (Catalog.Project p : catalog) if (p.kind.equals("resourcepack")) inCatalog++;
+        half(pair, catalog == null ? "Каталог" : "Каталог (" + inCatalog + ")", v -> {
             kind = "resourcepack";
             shown = 20;
             show(CATALOG);
         });
+        add(content, pair, LinearLayout.LayoutParams.WRAP_CONTENT, 4);
+
         File[] files = packsDir().listFiles();
-        int count = 0;
+        List<File> packs = new ArrayList<>();
         if (files != null) {
-            java.util.Arrays.sort(files);
-            for (File pack : files) {
-                if (!pack.isDirectory() && !pack.getName().toLowerCase(Locale.ROOT).endsWith(".zip")) continue;
-                count++;
-                LinearLayout row = card();
-                row.addView(text(pack.getName(), 15, TEXT, true));
-                Button remove = button(row, "Удалить", v -> new android.app.AlertDialog.Builder(this)
-                        .setMessage("Удалить " + pack.getName() + "?")
-                        .setPositiveButton("Удалить", (d, w) -> {
-                            delete(pack);
-                            show(PACKS);
-                        })
-                        .setNegativeButton("Отмена", null)
-                        .show());
-                remove.setTextColor(BAD);
+            java.util.Arrays.sort(files, (x, y) -> x.getName().compareToIgnoreCase(y.getName()));
+            for (File f : files) {
+                if (f.isDirectory() || f.getName().toLowerCase(Locale.ROOT).endsWith(".zip")) packs.add(f);
             }
         }
-        if (count == 0) note("Пока ни одного ресурспака.");
+        List<String> enabled = enabledPacks();
+        int on = 0;
+        for (File f : packs) if (enabled.contains("file/" + f.getName())) on++;
+        section("Установлено: " + packs.size() + " · включено: " + on);
+
+        boolean pending = false;
+        for (File pack : packs) {
+            PackInfo info = packInfo.get(packKey(pack));
+            if (info == null) pending = true;
+            packCard(pack, info, enabled);
+        }
+        if (packs.isEmpty()) {
+            empty("Пока ни одного ресурспака", "Добавь .zip с телефона или скачай из каталога.");
+        }
+        if (pending) {
+            network.execute(() -> {
+                for (File pack : packs) {
+                    if (!packInfo.containsKey(packKey(pack))) packInfo.put(packKey(pack), inspect(pack));
+                }
+                runOnUiThread(() -> {
+                    if (page == PACKS) show(PACKS);
+                });
+            });
+        }
+    }
+
+    private void packCard(File pack, PackInfo info, List<String> enabled) {
+        String id = "file/" + pack.getName();
+        boolean on = enabled.contains(id);
+        LinearLayout card = card();
+        LinearLayout head = new LinearLayout(this);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        ImageView icon = new ImageView(this);
+        icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        icon.setBackground(shape(c[0], c[3], 12));
+        icon.setPadding(dp(3), dp(3), dp(3), dp(3));
+        if (info != null && info.icon != null) icon.setImageBitmap(info.icon);
+        LinearLayout.LayoutParams iconSize = new LinearLayout.LayoutParams(dp(60), dp(60));
+        iconSize.rightMargin = dp(14);
+        head.addView(icon, iconSize);
+        LinearLayout words = new LinearLayout(this);
+        words.setOrientation(LinearLayout.VERTICAL);
+        String name = info != null ? info.name : pack.getName();
+        words.addView(text(name, 16, TEXT, true));
+        if (info == null) {
+            words.addView(text("Читаю пакет...", 12, MUTED, false));
+        } else if (!info.valid) {
+            words.addView(text("Нет pack.mcmeta в корне: игра такой пакет не подхватит", 12, WARN, false));
+        } else if (!info.desc.isEmpty()) {
+            TextView desc = text(info.desc, 12, MUTED, false);
+            desc.setMaxLines(2);
+            desc.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            words.addView(desc);
+        }
+        head.addView(words, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        card.addView(head);
+
+        LinearLayout meta = new LinearLayout(this);
+        meta.setGravity(Gravity.CENTER_VERTICAL);
+        meta.setPadding(0, dp(10), 0, 0);
+        TextView size = label(pack.isDirectory() ? "папка" : sizeText(pack.length()), MUTED);
+        meta.addView(size);
+        if (on) {
+            TextView rank = label("приоритет " + enabled.indexOf(id), c[5]);
+            LinearLayout.LayoutParams rankParams = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            rankParams.leftMargin = dp(8);
+            meta.addView(rank, rankParams);
+        }
+        View gap = new View(this);
+        meta.addView(gap, new LinearLayout.LayoutParams(0, 1, 1));
+        if (on) {
+            meta.addView(small("▲", v -> {
+                movePack(id, 1);
+                show(PACKS);
+            }));
+            meta.addView(small("▼", v -> {
+                movePack(id, -1);
+                show(PACKS);
+            }));
+        }
+        card.addView(meta);
+
+        LinearLayout actions = new LinearLayout(this);
+        actions.setPadding(0, dp(10), 0, 0);
+        Button toggle = half(actions, on ? "Включён" : "Выключен", v -> {
+            List<String> list = enabledPacks();
+            if (list.contains(id)) list.remove(id); else list.add(id);
+            saveEnabledPacks(list);
+            show(PACKS);
+        });
+        toggle.setTextColor(on ? 0xFFFFFFFF : TEXT);
+        toggle.setBackground(ripple(on ? gradient(14) : shape(c[0], c[4], 14), 14));
+        Button remove = half(actions, "Удалить", v -> new android.app.AlertDialog.Builder(this)
+                .setMessage("Удалить " + pack.getName() + "?")
+                .setPositiveButton("Удалить", (d, w) -> {
+                    delete(pack);
+                    List<String> list = enabledPacks();
+                    if (list.remove(id)) saveEnabledPacks(list);
+                    packInfo.remove(packKey(pack));
+                    show(PACKS);
+                })
+                .setNegativeButton("Отмена", null)
+                .show());
+        remove.setTextColor(BAD);
+        card.addView(actions);
     }
 
     private List<Catalog.Project> catalog;
@@ -314,33 +559,48 @@ public class LauncherActivity extends Activity {
     private final Map<String, Bitmap> icons = new HashMap<>();
     private final ExecutorService network = Executors.newFixedThreadPool(3);
 
+    private String loadError;
+
     private void catalogPage() {
-        title("Каталог");
-        note("Официальный реестр horizon-mods. Каждый файл проверяется по SHA-256.");
+        title("Каталог", "Официальный реестр horizon-mods. Каждый файл проверяется по SHA-256.");
         EditText search = field("Поиск: название или автор", query, InputType.TYPE_CLASS_TEXT);
-        button(content, "Найти", v -> {
+        search.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
+        search.setSingleLine(true);
+        search.setOnEditorActionListener((v, action, event) -> {
             query = search.getText().toString().trim();
             shown = 20;
+            android.view.inputmethod.InputMethodManager keyboard =
+                    getSystemService(android.view.inputmethod.InputMethodManager.class);
+            keyboard.hideSoftInputFromWindow(search.getWindowToken(), 0);
             fill();
+            return true;
         });
-        String[][] kinds = {{"mod", "Моды"}, {"resourcepack", "Ресурспаки"}, {"shader", "Шейдеры"}, {"", "Всё"}};
+        String[][] kinds = {{"mod", "Моды"}, {"resourcepack", "Паки"}, {"shader", "Шейдеры"}, {"", "Всё"}};
         LinearLayout chips = new LinearLayout(this);
         for (String[] k : kinds) {
+            int count = 0;
+            if (catalog != null) {
+                for (Catalog.Project p : catalog) if (k[0].isEmpty() || p.kind.equals(k[0])) count++;
+            }
+            boolean chosen = k[0].equals(kind);
             Button chip = new Button(this);
-            chip.setText(k[1]);
+            chip.setText(k[1] + (catalog == null ? "" : " " + count));
             chip.setAllCaps(false);
-            chip.setTextColor(k[0].equals(kind) ? TEXT : MUTED);
-            chip.setBackground(shape(c[2], k[0].equals(kind) ? c[5] : c[3], 12));
+            chip.setTextSize(13);
+            chip.setStateListAnimator(null);
+            chip.setSingleLine(true);
+            chip.setTextColor(chosen ? 0xFFFFFFFF : MUTED);
+            chip.setBackground(ripple(chosen ? gradient(20) : shape(c[2], c[3], 20), 20));
             chip.setOnClickListener(v -> {
                 kind = k[0];
                 shown = 20;
                 show(CATALOG);
             });
-            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, dp(44), 1);
-            params.rightMargin = dp(4);
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, dp(40), 1);
+            params.rightMargin = dp(6);
             chips.addView(chip, params);
         }
-        add(content, chips, LinearLayout.LayoutParams.WRAP_CONTENT, 8);
+        add(content, chips, LinearLayout.LayoutParams.WRAP_CONTENT, 10);
         button(content, byName ? "Порядок: по названию" : "Порядок: популярные", v -> {
             byName = !byName;
             show(CATALOG);
@@ -348,29 +608,30 @@ public class LauncherActivity extends Activity {
         results = new LinearLayout(this);
         results.setOrientation(LinearLayout.VERTICAL);
         add(content, results, LinearLayout.LayoutParams.WRAP_CONTENT, 0);
-        if (catalog == null) load();
+        if (catalog == null && !loading && loadError == null) load();
         fill();
     }
 
     private void load() {
         if (loading) return;
         loading = true;
+        loadError = null;
         network.execute(() -> {
             List<Catalog.Project> found = null;
             String error = null;
             try {
                 found = Catalog.fetch(new File(getCacheDir(), "hmod-index.json"));
             } catch (IOException | org.json.JSONException e) {
-                error = e.getMessage();
+                error = e.getMessage() == null ? e.toString() : e.getMessage();
             }
             List<Catalog.Project> list = found;
             String failed = error;
             runOnUiThread(() -> {
                 loading = false;
                 catalog = list;
-                if (page != CATALOG) return;
-                if (failed == null) fill();
-                else toast("Каталог недоступен: " + failed);
+                loadError = failed;
+                if (page == CATALOG) show(CATALOG);
+                else if (page == PACKS) show(PACKS);
             });
         });
     }
@@ -378,7 +639,26 @@ public class LauncherActivity extends Activity {
     private void fill() {
         results.removeAllViews();
         if (catalog == null) {
-            results.addView(text(loading ? "Загружаю каталог..." : "Каталог не загружен.", 14, MUTED, false));
+            if (loading) {
+                ProgressBar spin = new ProgressBar(this);
+                spin.setIndeterminateTintList(ColorStateList.valueOf(c[5]));
+                results.addView(spin, new LinearLayout.LayoutParams(dp(40), dp(40)));
+                results.addView(text("Загружаю каталог...", 14, MUTED, false));
+            } else {
+                LinearLayout box = new LinearLayout(this);
+                box.setOrientation(LinearLayout.VERTICAL);
+                box.setPadding(dp(16), dp(14), dp(16), dp(14));
+                box.setBackground(shape(c[2], c[3], 18));
+                box.addView(text("Каталог недоступен", 16, TEXT, true));
+                box.addView(text(loadError == null ? "Проверь интернет и попробуй ещё раз." : loadError,
+                        13, WARN, false));
+                button(box, "Повторить", v -> {
+                    loadError = null;
+                    load();
+                    show(CATALOG);
+                });
+                add(results, box, LinearLayout.LayoutParams.WRAP_CONTENT, 12);
+            }
             return;
         }
         List<Catalog.Project> items = new ArrayList<>();
@@ -390,11 +670,16 @@ public class LauncherActivity extends Activity {
         }
         items.sort(byName ? (a, b) -> a.name.compareToIgnoreCase(b.name)
                 : (a, b) -> Long.compare(b.downloads, a.downloads));
-        results.addView(text("Найдено: " + items.size() + " из " + catalog.size() + " в реестре", 12, MUTED, false));
-        if (items.isEmpty()) results.addView(text("Ничего не найдено.", 14, MUTED, false));
+        TextView found = text("Найдено: " + items.size() + " из " + catalog.size() + " в реестре", 12, MUTED, false);
+        add(results, found, LinearLayout.LayoutParams.WRAP_CONTENT, 12);
+        if (items.isEmpty()) {
+            results.addView(text(kind.equals("resourcepack") && query.isEmpty()
+                    ? "В реестре сейчас нет ресурспаков с файлом для установки." : "Ничего не найдено.",
+                    14, MUTED, false));
+        }
         for (Catalog.Project p : items.subList(0, Math.min(shown, items.size()))) project(p);
         if (items.size() > shown) {
-            button(results, "Показать ещё", v -> {
+            button(results, "Показать ещё " + Math.min(20, items.size() - shown), v -> {
                 shown += 20;
                 fill();
             });
@@ -405,38 +690,65 @@ public class LauncherActivity extends Activity {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(dp(16), dp(14), dp(16), dp(14));
-        box.setBackground(shape(c[2], c[3], 16));
-        add(results, box, LinearLayout.LayoutParams.WRAP_CONTENT, 10);
+        box.setBackground(shape(c[2], c[3], 18));
+        add(results, box, LinearLayout.LayoutParams.WRAP_CONTENT, 12);
         LinearLayout head = new LinearLayout(this);
         head.setGravity(Gravity.CENTER_VERTICAL);
         ImageView icon = new ImageView(this);
-        LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(dp(44), dp(44));
-        size.rightMargin = dp(12);
+        icon.setBackground(shape(c[0], c[3], 12));
+        icon.setPadding(dp(3), dp(3), dp(3), dp(3));
+        LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(dp(56), dp(56));
+        size.rightMargin = dp(14);
         head.addView(icon, size);
         icon(p, icon);
-        head.addView(text(p.name, 16, TEXT, true));
+        LinearLayout words = new LinearLayout(this);
+        words.setOrientation(LinearLayout.VERTICAL);
+        words.addView(text(p.name, 16, TEXT, true));
+        words.addView(label(p.kindName() + (p.version == null ? "" : " · v" + p.version), c[5]));
+        head.addView(words, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
         box.addView(head);
-        box.addView(text(p.summary, 13, MUTED, false));
-        String info = p.kindName() + (p.version == null ? "" : " · v" + p.version)
-                + (p.game == null || p.game.isEmpty() ? "" : " · для " + p.game)
-                + " · " + p.authors + " · скачиваний " + p.downloads;
-        box.addView(text(info, 12, MUTED, false));
+        if (!p.summary.isEmpty()) {
+            TextView summary = text(p.summary, 13, MUTED, false);
+            summary.setMaxLines(3);
+            summary.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            summary.setPadding(0, dp(10), 0, 0);
+            box.addView(summary);
+        }
+        String info = (p.authors.isEmpty() ? "" : p.authors + " · ") + "скачиваний " + p.downloads
+                + (p.size > 0 ? " · " + sizeText(p.size) : "")
+                + (p.game == null || p.game.isEmpty() ? "" : " · для " + p.game);
+        TextView meta = text(info, 12, MUTED, false);
+        meta.setPadding(0, dp(8), 0, 0);
+        box.addView(meta);
         if (!p.installable()) {
-            box.addView(text(p.bad != null ? p.bad : "На Android не устанавливается", 12, WARN, false));
+            TextView why = text(p.bad != null ? p.bad : "На Android не устанавливается", 12, WARN, true);
+            why.setPadding(0, dp(8), 0, 0);
+            box.addView(why);
             return;
         }
         File game = new File(getFilesDir(), "game");
         File file = new File(new File(game, p.folder()), p.file);
         boolean installed = file.exists();
-        Button action = button(box, installed ? "Удалить" : "Установить", null);
-        action.setTextColor(installed ? BAD : TEXT);
+        ProgressBar bar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        bar.setProgressTintList(ColorStateList.valueOf(c[5]));
+        bar.setMax(1000);
+        bar.setVisibility(View.GONE);
+        LinearLayout.LayoutParams barParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(6));
+        barParams.topMargin = dp(10);
+        box.addView(bar, barParams);
+        Button action = installed ? danger(box, "Удалить", null) : primary(box, "Установить", null, 48);
         action.setOnClickListener(v -> {
             if (installed) {
                 delete(file);
                 try {
                     if (p.kind.equals("mod")) Catalog.setEnabled(game, p.id, null);
+                    if (p.kind.equals("resourcepack")) {
+                        List<String> list = enabledPacks();
+                        if (list.remove("file/" + p.file)) saveEnabledPacks(list);
+                    }
                 } catch (IOException e) {
-                    toast("Не удалось обновить список модов: " + e.getMessage());
+                    toast("Не удалось обновить список: " + e.getMessage());
                 }
                 fill();
                 return;
@@ -448,10 +760,17 @@ public class LauncherActivity extends Activity {
             downloading = true;
             action.setText("Скачивание...");
             enable(action, false);
+            bar.setVisibility(View.VISIBLE);
+            long[] last = {0};
             network.execute(() -> {
                 String error = null;
                 try {
-                    Catalog.install(p, game);
+                    Catalog.install(p, game, done -> {
+                        long now = System.currentTimeMillis();
+                        if (now - last[0] < 80 && done < p.size) return;
+                        last[0] = now;
+                        runOnUiThread(() -> bar.setProgress((int) (done * 1000 / Math.max(p.size, 1))));
+                    });
                 } catch (IOException e) {
                     error = e.getMessage();
                 }
@@ -509,8 +828,15 @@ public class LauncherActivity extends Activity {
     }
 
     private void settingsPage() {
-        title("Настройки");
-        note("Дальность прорисовки, 2–128 чанков. Пусто — как в настройках игры.");
+        title("Настройки", "Профиль, запуск, задержка ввода и тема.");
+
+        section("Профиль");
+        note("Офлайн-ник: латиница, цифры и _, до 16 символов.");
+        EditText name = field("Player", nick(), InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        name.setFilters(new InputFilter[] {new InputFilter.LengthFilter(16)});
+
+        section("Запуск");
+        note("Дальность прорисовки, 2–128 чанков. Пусто — как в настройках игры (в режиме малой задержки 8).");
         EditText distance = field("12", prefs.getString("distance", ""), InputType.TYPE_CLASS_NUMBER);
         note("Сервер для быстрого входа. Пусто — главное меню.");
         EditText server = field("example.com:25565", prefs.getString("server", ""),
@@ -518,42 +844,69 @@ public class LauncherActivity extends Activity {
         note("Дополнительные аргументы запуска.");
         EditText extra = field("--no-pause", prefs.getString("extra", ""),
                 InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
-        button(content, "Сохранить", v -> {
+        primary(content, "Сохранить", v -> {
+            String value = name.getText().toString().trim();
+            if (!value.matches("[A-Za-z0-9_]{0,16}")) {
+                toast("Ник: только латиница, цифры и _");
+                return;
+            }
             String chunks = distance.getText().toString().trim();
             if (!chunks.isEmpty() && (chunks.length() > 3 || Integer.parseInt(chunks) < 2
                     || Integer.parseInt(chunks) > 128)) {
                 toast("Дальность: от 2 до 128");
                 return;
             }
-            prefs.edit().putString("distance", chunks)
+            prefs.edit().putString("nick", value).putString("distance", chunks)
                     .putString("server", server.getText().toString().trim().replaceAll("\\s", ""))
                     .putString("extra", extra.getText().toString().replaceAll("\\s+", " ").trim())
                     .apply();
             toast("Сохранено");
-        });
+        }, 52);
 
-        title("Задержка ввода");
-        note("Выключает VSync, ставит режим показа кадров Mailbox, снимает лимит батарейного режима "
-                + "и ограничивает FPS частотой экрана. Если дальность прорисовки не задана, берётся 8 чанков.");
-        boolean lowLatency = prefs.getBoolean("lowlat", true);
-        button(content, lowLatency ? "Режим малой задержки: включён" : "Режим малой задержки: выключен", v -> {
-            prefs.edit().putBoolean("lowlat", !lowLatency).apply();
-            show(SETTINGS);
-        });
+        section("Задержка ввода");
+        LinearLayout lat = card();
+        switchRow(lat, "Режим малой задержки",
+                "Без VSync, показ кадров Mailbox, точный темп кадров, без лимита батарейного режима, FPS по частоте экрана.",
+                prefs.getBoolean("lowlat", true),
+                (button, on) -> prefs.edit().putBoolean("lowlat", on).apply());
 
-        title("Тема");
+        section("Тема");
+        LinearLayout themes = new LinearLayout(this);
         int theme = themeIndex();
         for (int i = 0; i < THEMES.length; i++) {
             int chosen = i;
-            Button b = button(content, (i == theme ? "● " : "") + THEMES[i], v -> {
+            LinearLayout tile = new LinearLayout(this);
+            tile.setOrientation(LinearLayout.VERTICAL);
+            tile.setPadding(dp(14), dp(14), dp(14), dp(14));
+            tile.setBackground(ripple(shape(COLORS[i][2], i == theme ? COLORS[i][5] : COLORS[i][3], 16), 16));
+            LinearLayout swatches = new LinearLayout(this);
+            for (int s : new int[] {COLORS[i][5], COLORS[i][6], COLORS[i][7]}) {
+                View dot = new View(this);
+                dot.setBackground(shape(s, 0, 10));
+                LinearLayout.LayoutParams dotParams = new LinearLayout.LayoutParams(dp(20), dp(20));
+                dotParams.rightMargin = dp(6);
+                swatches.addView(dot, dotParams);
+            }
+            tile.addView(swatches);
+            TextView label = text((i == theme ? "● " : "") + THEMES[i], 14, TEXT, true);
+            label.setPadding(0, dp(10), 0, 0);
+            tile.addView(label);
+            tile.setOnClickListener(v -> {
                 prefs.edit().putInt("theme2", chosen).apply();
                 recreate();
             });
-            b.setTextColor(COLORS[i][5]);
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0,
+                    LinearLayout.LayoutParams.WRAP_CONTENT, 1);
+            params.rightMargin = i == 0 ? dp(8) : 0;
+            themes.addView(tile, params);
         }
+        add(content, themes, LinearLayout.LayoutParams.WRAP_CONTENT, 4);
 
-        title("Для разработчика");
-        button(content, "Проверить Java", v -> checkJava());
+        section("Для разработчика");
+        LinearLayout pair = new LinearLayout(this);
+        half(pair, "Проверить Java", v -> checkJava());
+        half(pair, "Журнал", v -> show(LOG));
+        add(content, pair, LinearLayout.LayoutParams.WRAP_CONTENT, 4);
         log = text("", 12, MUTED, false);
         log.setTextIsSelectable(true);
         content.addView(log);
@@ -621,21 +974,20 @@ public class LauncherActivity extends Activity {
 
     /**
      * The game's own settings for low input lag: no VSync (a queue of frames waiting for the
-     * display), Mailbox presentation (newest frame wins), no battery cap, and no more frames than
-     * the screen shows. The game's home and its game dir are both written, since the game reads
-     * its option files from one of them. Other keys in the files are kept.
+     * display), Mailbox presentation (newest frame wins), precise frame pacing (the limiter spins
+     * through the last millisecond instead of sleeping past it), no battery cap, and no more frames
+     * than the screen shows. The game reads these files from its game dir. Other keys are kept.
      */
     private void applyLatencyProfile(boolean on) {
         File game = new File(getFilesDir(), "game");
-        for (File dir : new File[] {getFilesDir(), game}) {
-            dir.mkdirs();
-            mergeKeys(new File(dir, "options.txt"), on,
-                    "enableVsync", on ? "false" : "true",
-                    "maxFps", String.valueOf(on ? maxRefresh() : 120));
-            mergeKeys(new File(dir, "horizon-graphics.txt"), on,
-                    "presentMode", on ? "mailbox" : "auto",
-                    "batteryMode", "false");
-        }
+        game.mkdirs();
+        mergeKeys(new File(game, "options.txt"), on,
+                "enableVsync", on ? "false" : "true",
+                "maxFps", String.valueOf(on ? maxRefresh() : 120));
+        mergeKeys(new File(game, "horizon-graphics.txt"), on,
+                "presentMode", on ? "mailbox" : "auto",
+                "framePacing", on ? "precise" : "efficient",
+                "batteryMode", "false");
     }
 
     /** Sets `key:value` lines in an options file; creates it only when `create` is set. */
@@ -695,8 +1047,8 @@ public class LauncherActivity extends Activity {
         field.setTextColor(TEXT);
         field.setHintTextColor(MUTED);
         field.setTextSize(15);
-        field.setPadding(dp(14), dp(12), dp(14), dp(12));
-        field.setBackground(shape(c[2], c[4], 12));
+        field.setPadding(dp(16), dp(13), dp(16), dp(13));
+        field.setBackground(shape(c[2], c[4], 14));
         add(content, field, LinearLayout.LayoutParams.WRAP_CONTENT, 6);
         return field;
     }
@@ -718,12 +1070,149 @@ public class LauncherActivity extends Activity {
         return view;
     }
 
+    private void title(String value, String subtitle) {
+        add(content, text(value, 28, TEXT, true), LinearLayout.LayoutParams.WRAP_CONTENT, 2);
+        if (!subtitle.isEmpty()) {
+            TextView sub = text(subtitle, 13, MUTED, false);
+            sub.setLineSpacing(0, 1.15f);
+            add(content, sub, LinearLayout.LayoutParams.WRAP_CONTENT, 4);
+        }
+        View space = new View(this);
+        content.addView(space, new LinearLayout.LayoutParams(1, dp(10)));
+    }
+
     private void title(String value) {
-        add(content, text(value, 22, TEXT, true), LinearLayout.LayoutParams.WRAP_CONTENT, 8);
+        title(value, "");
+    }
+
+    /** A small muted heading above a group. */
+    private void section(String value) {
+        TextView view = text(value.toUpperCase(Locale.ROOT), 11, MUTED, true);
+        view.setLetterSpacing(0.1f);
+        add(content, view, LinearLayout.LayoutParams.WRAP_CONTENT, 22);
+    }
+
+    /** A page with nothing on it yet. */
+    private void empty(String head, String body) {
+        LinearLayout box = card();
+        box.setGravity(Gravity.CENTER_HORIZONTAL);
+        box.setPadding(dp(20), dp(28), dp(20), dp(28));
+        TextView h = text(head, 16, TEXT, true);
+        h.setGravity(Gravity.CENTER);
+        box.addView(h);
+        TextView b = text(body, 13, MUTED, false);
+        b.setGravity(Gravity.CENTER);
+        b.setPadding(0, dp(6), 0, 0);
+        box.addView(b);
+    }
+
+    private String sizeText(long bytes) {
+        if (bytes >= 1L << 20) return String.format(Locale.ROOT, "%.1f МБ", bytes / 1048576.0);
+        return Math.max(1, bytes / 1024) + " КБ";
+    }
+
+    /** A small tinted tag. */
+    private TextView label(String value, int color) {
+        TextView view = text(value, 11, color, true);
+        return view;
+    }
+
+    private Drawable ripple(Drawable fill, int radius) {
+        return new RippleDrawable(ColorStateList.valueOf(0x33FFFFFF), fill, shape(0xFFFFFFFF, 0, radius));
+    }
+
+    private GradientDrawable gradient(int radius) {
+        GradientDrawable fill = new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
+                new int[] {c[5], c[6]});
+        fill.setCornerRadius(dp(radius));
+        return fill;
+    }
+
+    private Button flat(String value, View.OnClickListener action) {
+        Button b = new Button(this);
+        b.setText(value);
+        b.setAllCaps(false);
+        b.setTextSize(14);
+        b.setStateListAnimator(null);
+        b.setOnClickListener(action);
+        return b;
+    }
+
+    /** The main action of a page: the theme's gradient. */
+    private Button primary(LinearLayout parent, String value, View.OnClickListener action, int height) {
+        Button b = flat(value, action);
+        b.setTextColor(0xFFFFFFFF);
+        b.setTypeface(Typeface.DEFAULT_BOLD);
+        b.setTextSize(height > 56 ? 18 : 15);
+        b.setBackground(ripple(gradient(16), 16));
+        add(parent, b, dp(height), 12);
+        return b;
+    }
+
+    private Button danger(LinearLayout parent, String value, View.OnClickListener action) {
+        Button b = flat(value, action);
+        b.setTextColor(BAD);
+        b.setBackground(ripple(shape(0, (BAD & 0x00FFFFFF) | 0x66000000, 14), 14));
+        add(parent, b, dp(48), 10);
+        return b;
+    }
+
+    /** Half-width button in a row. */
+    private Button half(LinearLayout row, String value, View.OnClickListener action) {
+        Button b = flat(value, action);
+        b.setTextColor(TEXT);
+        b.setBackground(ripple(shape(c[2], c[4], 14), 14));
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, dp(50), 1);
+        params.setMargins(dp(3), dp(8), dp(3), 0);
+        row.addView(b, params);
+        return b;
+    }
+
+    /** A little square button, for arrows. */
+    private Button small(String value, View.OnClickListener action) {
+        Button b = flat(value, action);
+        b.setTextColor(TEXT);
+        b.setMinWidth(0);
+        b.setMinimumWidth(0);
+        b.setMinHeight(0);
+        b.setMinimumHeight(0);
+        b.setPadding(0, 0, 0, 0);
+        b.setBackground(ripple(shape(c[0], c[4], 10), 10));
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(dp(40), dp(34));
+        params.leftMargin = dp(6);
+        b.setLayoutParams(params);
+        return b;
+    }
+
+    private void switchRow(LinearLayout parent, String head, String body, boolean on,
+                           CompoundButton.OnCheckedChangeListener listener) {
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout words = new LinearLayout(this);
+        words.setOrientation(LinearLayout.VERTICAL);
+        words.addView(text(head, 15, TEXT, true));
+        TextView sub = text(body, 12, MUTED, false);
+        sub.setLineSpacing(0, 1.1f);
+        words.addView(sub);
+        row.addView(words, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        Switch toggle = new Switch(this);
+        toggle.setChecked(on);
+        toggle.setThumbTintList(new ColorStateList(
+                new int[][] {{android.R.attr.state_checked}, {}}, new int[] {c[5], 0xFF9A9AB0}));
+        toggle.setTrackTintList(new ColorStateList(
+                new int[][] {{android.R.attr.state_checked}, {}}, new int[] {(c[5] & 0x00FFFFFF) | 0x66000000, 0xFF2F3947}));
+        toggle.setOnCheckedChangeListener(listener);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        params.leftMargin = dp(12);
+        row.addView(toggle, params);
+        parent.addView(row);
     }
 
     private void note(String value) {
-        add(content, text(value, 13, MUTED, false), LinearLayout.LayoutParams.WRAP_CONTENT, 10);
+        TextView view = text(value, 13, MUTED, false);
+        view.setLineSpacing(0, 1.1f);
+        add(content, view, LinearLayout.LayoutParams.WRAP_CONTENT, 12);
     }
 
     private void add(LinearLayout parent, View view, int height, int top) {
@@ -760,6 +1249,74 @@ public class LauncherActivity extends Activity {
 
     private boolean newYear() {
         return themeIndex() == 1;
+    }
+
+    /** A navigation icon drawn with lines: home, catalog, mods, packs, settings. */
+    private static final class NavIcon extends View {
+        private final int kind, accent;
+        private final boolean lit;
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Path path = new Path();
+
+        NavIcon(Context context, int kind, boolean lit, int accent) {
+            super(context);
+            this.kind = kind;
+            this.lit = lit;
+            this.accent = accent;
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            float w = getWidth(), h = getHeight();
+            if (lit) {
+                paint.setStyle(Paint.Style.FILL);
+                paint.setColor((accent & 0x00FFFFFF) | 0x33000000);
+                canvas.drawRoundRect(0, 0, w, h, h / 2, h / 2, paint);
+            }
+            float s = h * 0.72f / 24f;
+            canvas.save();
+            canvas.translate((w - 24 * s) / 2, (h - 24 * s) / 2);
+            canvas.scale(s, s);
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(2f);
+            paint.setStrokeCap(Paint.Cap.ROUND);
+            paint.setStrokeJoin(Paint.Join.ROUND);
+            paint.setColor(lit ? accent : 0xFF7B7B92);
+            path.reset();
+            switch (kind) {
+                case 0:
+                    path.moveTo(3, 11); path.lineTo(12, 3); path.lineTo(21, 11);
+                    path.moveTo(5.5f, 9.5f); path.lineTo(5.5f, 20); path.lineTo(18.5f, 20); path.lineTo(18.5f, 9.5f);
+                    path.moveTo(10, 20); path.lineTo(10, 14); path.lineTo(14, 14); path.lineTo(14, 20);
+                    break;
+                case 1:
+                    path.addRoundRect(4, 4, 10.5f, 10.5f, 1.5f, 1.5f, Path.Direction.CW);
+                    path.addRoundRect(13.5f, 4, 20, 10.5f, 1.5f, 1.5f, Path.Direction.CW);
+                    path.addRoundRect(4, 13.5f, 10.5f, 20, 1.5f, 1.5f, Path.Direction.CW);
+                    path.addRoundRect(13.5f, 13.5f, 20, 20, 1.5f, 1.5f, Path.Direction.CW);
+                    break;
+                case 2:
+                    path.moveTo(12, 3); path.lineTo(20, 7.5f); path.lineTo(20, 16.5f); path.lineTo(12, 21);
+                    path.lineTo(4, 16.5f); path.lineTo(4, 7.5f); path.close();
+                    path.moveTo(4, 7.5f); path.lineTo(12, 12); path.lineTo(20, 7.5f);
+                    path.moveTo(12, 12); path.lineTo(12, 21);
+                    break;
+                case 3:
+                    path.addRoundRect(3, 4, 21, 20, 3, 3, Path.Direction.CW);
+                    path.moveTo(3, 17); path.lineTo(9, 12); path.lineTo(13, 16); path.lineTo(16, 13); path.lineTo(21, 18);
+                    path.addCircle(8.5f, 9, 1.7f, Path.Direction.CW);
+                    break;
+                default:
+                    path.moveTo(4, 6); path.lineTo(20, 6);
+                    path.moveTo(4, 12); path.lineTo(20, 12);
+                    path.moveTo(4, 18); path.lineTo(20, 18);
+                    path.addCircle(15, 6, 2.2f, Path.Direction.CW);
+                    path.addCircle(8, 12, 2.2f, Path.Direction.CW);
+                    path.addCircle(16, 18, 2.2f, Path.Direction.CW);
+            }
+            canvas.drawPath(path, paint);
+            canvas.restore();
+        }
     }
 
     /** The app's logo: a cube standing on the horizon; with a Santa hat in the New Year theme. */
@@ -834,20 +1391,17 @@ public class LauncherActivity extends Activity {
     private LinearLayout card() {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setPadding(dp(16), dp(14), dp(16), dp(14));
-        card.setBackground(shape(c[2], c[3], 16));
-        add(content, card, LinearLayout.LayoutParams.WRAP_CONTENT, 10);
+        card.setPadding(dp(16), dp(16), dp(16), dp(16));
+        card.setBackground(shape(c[2], c[3], 18));
+        add(content, card, LinearLayout.LayoutParams.WRAP_CONTENT, 12);
         return card;
     }
 
     private Button button(LinearLayout parent, String text, View.OnClickListener action) {
-        Button b = new Button(this);
-        b.setText(text);
-        b.setAllCaps(false);
+        Button b = flat(text, action);
         b.setTextColor(TEXT);
-        b.setOnClickListener(action);
-        b.setBackground(shape(c[2], c[4], 14));
-        add(parent, b, dp(52), 8);
+        b.setBackground(ripple(shape(c[2], c[4], 14), 14));
+        add(parent, b, dp(52), 10);
         return b;
     }
 
@@ -911,15 +1465,38 @@ public class LauncherActivity extends Activity {
             toast("Не удалось создать папку " + dir.getName());
             return;
         }
+        // Copy beside the target first: a broken or wrong file must not replace a good one.
+        File target = new File(dir, name), part = new File(dir, name + ".part");
         byte[] buffer = new byte[1 << 16];
         try (InputStream in = getContentResolver().openInputStream(uri);
-             OutputStream out = new FileOutputStream(new File(dir, name))) {
+             OutputStream out = new FileOutputStream(part)) {
             for (int n; (n = in.read(buffer)) > 0; ) out.write(buffer, 0, n);
-            show(after);
-            toast(name + " добавлен. " + done);
         } catch (IOException e) {
+            part.delete();
             toast("Не удалось добавить: " + e.getMessage());
+            return;
         }
+        if (dir.equals(packsDir())) {
+            try (ZipFile zip = new ZipFile(part)) {
+                if (zip.getEntry("pack.mcmeta") == null) {
+                    part.delete();
+                    toast("В архиве нет pack.mcmeta в корне. Распакуй вложенную папку и запакуй её заново.");
+                    return;
+                }
+            } catch (IOException | RuntimeException e) {
+                part.delete();
+                toast("Это не zip-архив.");
+                return;
+            }
+        }
+        target.delete();
+        if (!part.renameTo(target)) {
+            part.delete();
+            toast("Не удалось сохранить " + name);
+            return;
+        }
+        show(after);
+        toast(name + " добавлен. " + done);
     }
 
     @Override
@@ -929,7 +1506,7 @@ public class LauncherActivity extends Activity {
             return;
         }
         if (request == PICK_PACK && result == RESULT_OK && data != null) {
-            addPackage(data.getData(), packsDir(), ".zip", PACKS, "Включи его в игре: Options → Resource Packs.");
+            addPackage(data.getData(), packsDir(), ".zip", PACKS, "Включи его на этой странице или в игре.");
             return;
         }
         if (request != PICK_ZIP || result != RESULT_OK || data == null) return;

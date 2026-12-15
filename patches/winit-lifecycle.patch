@@ -1,0 +1,62 @@
+diff -ru a/src/platform_impl/android/mod.rs b/src/platform_impl/android/mod.rs
+--- a/src/platform_impl/android/mod.rs	2026-12-15 08:01:53.288130097 +0000
++++ b/src/platform_impl/android/mod.rs	2026-12-15 08:02:13.406622472 +0000
+@@ -139,6 +139,8 @@
+     user_events_receiver: PeekableReceiver<T>, // must wake looper whenever something gets sent
+     loop_running: bool,                        // Dispatched `NewEvents<Init>`
+     running: bool,
++    /// A surface has been usable at least once: before that, the loop behaves as upstream.
++    was_drawable: bool,
+     pending_redraw: bool,
+     cause: StartCause,
+     ignore_volume_keys: bool,
+@@ -188,6 +190,7 @@
+             user_events_receiver: PeekableReceiver::from_recv(user_events_receiver),
+             loop_running: false,
+             running: false,
++            was_drawable: false,
+             pending_redraw: false,
+             cause: StartCause::Init,
+             ignore_volume_keys: attributes.ignore_volume_keys,
+@@ -329,7 +332,11 @@
+             }
+         }
+ 
+-        if self.running {
++        // While paused, or between losing one surface and getting the next, the app must not be
++        // told to draw: its swapchain is dead and cannot be remade without a native window.
++        let drawable = self.running && self.android_app.native_window().is_some();
++        self.was_drawable |= drawable;
++        if drawable {
+             if resized {
+                 let size = if let Some(native_window) = self.android_app.native_window().as_ref() {
+                     let width = native_window.width() as _;
+@@ -356,8 +363,12 @@
+             }
+         }
+ 
+-        // This is always the last event we dispatch before poll again
+-        callback(event::Event::AboutToWait, self.window_target());
++        // This is always the last event we dispatch before poll again, except while the app is
++        // in the background: the game draws and ticks from it, so it stays quiet until the
++        // surface is back and the world is simply paused.
++        if drawable || !self.was_drawable {
++            callback(event::Event::AboutToWait, self.window_target());
++        }
+ 
+         self.pending_redraw = pending_redraw;
+     }
+@@ -569,8 +580,11 @@
+ 
+         self.pending_redraw |= self.redraw_flag.get_and_reset();
+ 
+-        timeout =
+-            if self.running && (self.pending_redraw || self.user_events_receiver.has_incoming()) {
++        let drawable = self.running && self.android_app.native_window().is_some();
++        timeout = if !drawable && self.was_drawable {
++            // Backgrounded: sleep until Android wakes us (a lifecycle event), no busy loop.
++            None
++        } else if self.running && (self.pending_redraw || self.user_events_receiver.has_incoming()) {
+                 // If we already have work to do then we don't want to block on the next poll
+                 Some(Duration::ZERO)
+             } else {

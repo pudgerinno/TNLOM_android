@@ -1,5 +1,5 @@
 diff --git a/Cargo.lock b/Cargo.lock
-index 5a5338c070..c358cc8e98 100644
+index 5a5338c..c358cc8 100644
 --- a/Cargo.lock
 +++ b/Cargo.lock
 @@ -201,6 +201,15 @@ version = "1.0.105"
@@ -91,7 +91,7 @@ index 5a5338c070..c358cc8e98 100644
   "ahash",
   "android-activity",
 diff --git a/Cargo.toml b/Cargo.toml
-index b0bc41521d..cfcfc7e5b8 100644
+index b0bc415..cfcfc7e 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
 @@ -1,6 +1,7 @@
@@ -113,7 +113,7 @@ index b0bc41521d..cfcfc7e5b8 100644
  # libmimalloc-sys 0.1.49 whose mimalloc v3 counts bits without POPCNT when MSVC builds it: the
 diff --git a/crates/horizon-android/Cargo.toml b/crates/horizon-android/Cargo.toml
 new file mode 100644
-index 0000000000..745df15f63
+index 0000000..745df15
 --- /dev/null
 +++ b/crates/horizon-android/Cargo.toml
 @@ -0,0 +1,18 @@
@@ -137,10 +137,10 @@ index 0000000000..745df15f63
 +winit = { version = "0.30", default-features = false, features = ["android-native-activity", "rwh_06"] }
 diff --git a/crates/horizon-android/src/lib.rs b/crates/horizon-android/src/lib.rs
 new file mode 100644
-index 0000000000..63e326dc1b
+index 0000000..b5d255c
 --- /dev/null
 +++ b/crates/horizon-android/src/lib.rs
-@@ -0,0 +1,63 @@
+@@ -0,0 +1,83 @@
 +//! NativeActivity entry. Android starts `android_main` on its own thread;
 +//! it hands the app to winit's event loop (via `horizon_client::platform_loop`)
 +//! and runs the normal game entry.
@@ -170,6 +170,16 @@ index 0000000000..63e326dc1b
 +    }
 +}
 +
++/// The game thread handles input and draws the frame: ask the scheduler for the priority Android's
++/// own UI thread has (nice -8). A refusal changes nothing.
++fn raise_priority() {
++    // SAFETY: `gettid` and `setpriority` take plain integers and only change this thread.
++    unsafe {
++        let tid = libc::gettid() as libc::id_t;
++        libc::setpriority(libc::PRIO_PROCESS, tid, -8);
++    }
++}
++
 +#[unsafe(no_mangle)]
 +fn android_main(app: AndroidApp) {
 +    let files = app
@@ -187,6 +197,16 @@ index 0000000000..63e326dc1b
 +    }
 +
 +    redirect_output(&files);
++    raise_priority();
++
++    // The accent colour of the on-screen controls, picked in the launcher's layout editor.
++    if let Ok(text) = std::fs::read_to_string(files.join("touch_accent.txt")) {
++        let hex = text.trim().trim_start_matches('#').to_owned();
++        if hex.len() == 6 {
++            // SAFETY: as above.
++            unsafe { std::env::set_var("HORIZON_TOUCH_ACCENT", hex) };
++        }
++    }
 +
 +    let extra = std::fs::read_to_string(format!("{SHARED}/args.txt"))
 +        .ok()
@@ -205,7 +225,7 @@ index 0000000000..63e326dc1b
 +    std::process::exit(0);
 +}
 diff --git a/crates/horizon-client-render/src/touch/draw.rs b/crates/horizon-client-render/src/touch/draw.rs
-index e9d0dfdaaa..69023a5a2e 100644
+index e9d0dfd..f179031 100644
 --- a/crates/horizon-client-render/src/touch/draw.rs
 +++ b/crates/horizon-client-render/src/touch/draw.rs
 @@ -37,7 +37,7 @@ impl TouchControls {
@@ -225,20 +245,33 @@ index e9d0dfdaaa..69023a5a2e 100644
 -        disc(b, a, middle, size / 2.0, rgba(0, 0, 0, opacity / 3));
 +        let _ = (r, g, blue);
 +        disc(b, a, middle, size / 2.0, rgba(8, 8, 13, opacity / 2));
-+        ring(b, a, middle, size / 2.0, rgba(124, 108, 255, opacity));
++        ring(b, a, middle, size / 2.0, accent(opacity));
          let knob = knob(middle, state.left, size);
 -        disc(b, a, knob, size * 0.17, rgba(r, g, blue, opacity / 2));
 -        ring(b, a, knob, size * 0.17, color);
-+        disc(b, a, knob, size * 0.2, rgba(124, 108, 255, opacity));
++        disc(b, a, knob, size * 0.2, accent(opacity));
 +        ring(b, a, knob, size * 0.2, rgba(255, 255, 255, opacity));
      }
  }
  
-@@ -160,6 +161,76 @@ fn knob(middle: [f32; 2], left: [f32; 2], size: f32) -> [f32; 2] {
+@@ -160,6 +161,89 @@ fn knob(middle: [f32; 2], left: [f32; 2], size: f32) -> [f32; 2] {
      ]
  }
  
-+/// A dark disc with a violet rim and the control's icon; violet all over while held.
++/// The accent of the touch controls: `HORIZON_TOUCH_ACCENT` (RRGGBB, set by the Android
++/// launcher from the layout editor), else blue.
++fn accent(alpha: u8) -> u32 {
++    static RGB: std::sync::OnceLock<[u8; 3]> = std::sync::OnceLock::new();
++    let [r, g, b] = *RGB.get_or_init(|| {
++        std::env::var("HORIZON_TOUCH_ACCENT")
++            .ok()
++            .and_then(|v| u32::from_str_radix(v.trim().trim_start_matches('#'), 16).ok())
++            .map_or([0x5B, 0x8C, 0xFF], |v| [(v >> 16) as u8, (v >> 8) as u8, v as u8])
++    });
++    rgba(r, g, b, alpha)
++}
++
++/// A dark disc with an accent rim and the control's icon; accent all over while held.
 +fn round_button(
 +    b: &mut HudBatch,
 +    a: &HudAtlas,
@@ -251,12 +284,12 @@ index e9d0dfdaaa..69023a5a2e 100644
 +    let middle = [x + size / 2.0, y + size / 2.0];
 +    let strength = alpha(opacity);
 +    let fill = if pressed {
-+        rgba(124, 108, 255, strength)
++        accent(strength)
 +    } else {
 +        rgba(8, 8, 13, (u16::from(strength) * 3 / 5) as u8)
 +    };
 +    disc(b, a, middle, size / 2.0, fill);
-+    ring(b, a, middle, size / 2.0, rgba(124, 108, 255, strength));
++    ring(b, a, middle, size / 2.0, accent(strength));
 +    let white = rgba(255, 255, 255, strength.max(150));
 +    // Icon points are in fractions of the button, from its middle, y down.
 +    let at = |p: [f32; 2]| [middle[0] + p[0] * size, middle[1] + p[1] * size];
@@ -311,7 +344,7 @@ index e9d0dfdaaa..69023a5a2e 100644
  /// A placement's square in GUI pixels, `[x, y, size, size]`.
  pub(super) fn square(b: &HudBatch, center: [f32; 2], size: f32) -> [f32; 4] {
      let size = size * b.height;
-@@ -187,32 +258,15 @@ pub(super) fn button(
+@@ -187,32 +271,15 @@ pub(super) fn button(
  ) {
      let [x, y, w, h] = bounds;
      let [r, g, blue, opacity] = color.to_le_bytes();
@@ -325,7 +358,7 @@ index e9d0dfdaaa..69023a5a2e 100644
 +    // The player's own buttons: the same disc as the built-in ones, with a label.
 +    let middle = [x + w / 2.0, y + h / 2.0];
 +    let fill = if pressed {
-+        rgba(124, 108, 255, opacity)
++        accent(opacity)
      } else {
 -        let fill = if pressed { 150 } else { 90 };
 -        b.fill(
@@ -348,12 +381,12 @@ index e9d0dfdaaa..69023a5a2e 100644
 +        rgba(8, 8, 13, (u16::from(opacity) * 3 / 5) as u8)
 +    };
 +    disc(b, a, middle, w.min(h) / 2.0, fill);
-+    ring(b, a, middle, w.min(h) / 2.0, rgba(124, 108, 255, opacity));
++    ring(b, a, middle, w.min(h) / 2.0, accent(opacity));
      if label.is_empty() {
          return;
      }
 diff --git a/crates/horizon-client/src/entry.rs b/crates/horizon-client/src/entry.rs
-index 40f2cc7d4a..c6d7b8b6f7 100644
+index 40f2cc7..c6d7b8b 100644
 --- a/crates/horizon-client/src/entry.rs
 +++ b/crates/horizon-client/src/entry.rs
 @@ -27,7 +27,7 @@ pub fn prepare() -> Startup {
@@ -366,7 +399,7 @@ index 40f2cc7d4a..c6d7b8b6f7 100644
          let options = game::Options::validate(launch.clone())?;
          Ok((launch, options))
 diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.rs
-index 1c2d9ae6fc..78479922ae 100644
+index 1c2d9ae..7847992 100644
 --- a/crates/horizon-client/src/game.rs
 +++ b/crates/horizon-client/src/game.rs
 @@ -177,7 +177,7 @@ use winit::{
@@ -379,7 +412,7 @@ index 1c2d9ae6fc..78479922ae 100644
      window::{CursorGrabMode, Window, WindowId},
  };
 diff --git a/crates/horizon-client/src/game/interface/pad/mod.rs b/crates/horizon-client/src/game/interface/pad/mod.rs
-index 59ea567278..60876ac5bb 100644
+index 59ea567..74ddff4 100644
 --- a/crates/horizon-client/src/game/interface/pad/mod.rs
 +++ b/crates/horizon-client/src/game/interface/pad/mod.rs
 @@ -62,6 +62,10 @@ fn style_named(name: &str) -> Result<GlyphStyle> {
@@ -459,7 +492,7 @@ index 59ea567278..60876ac5bb 100644
          let ticking = self.title.is_none() && self.screen == Screen::Playing && !self.pause;
          if down {
 diff --git a/crates/horizon-client/src/game/interface/pad/radial_play.rs b/crates/horizon-client/src/game/interface/pad/radial_play.rs
-index 3d4e512637..22a81258b7 100644
+index 3d4e512..22a8125 100644
 --- a/crates/horizon-client/src/game/interface/pad/radial_play.rs
 +++ b/crates/horizon-client/src/game/interface/pad/radial_play.rs
 @@ -469,6 +469,7 @@ impl Game<'_> {
@@ -472,7 +505,7 @@ index 3d4e512637..22a81258b7 100644
      }
 diff --git a/crates/horizon-client/src/game/interface/touch_input.rs b/crates/horizon-client/src/game/interface/touch_input.rs
 new file mode 100644
-index 0000000000..65a48bf4d2
+index 0000000..b2a285b
 --- /dev/null
 +++ b/crates/horizon-client/src/game/interface/touch_input.rs
 @@ -0,0 +1,223 @@
@@ -528,7 +561,7 @@ index 0000000000..65a48bf4d2
 +        #[cfg(target_os = "android")]
 +        if winit::platform::android::JOYSTICK
 +            .iter()
-+            .any(|slot| f32::from_bits(slot.load(Ordering::Relaxed)).abs() > 0.4)
++            .any(|slot| f32::from_bits(slot.load(Ordering::Relaxed)).abs() > 0.3)
 +        {
 +            REAL_PAD.store(true, Ordering::Relaxed);
 +        }
@@ -700,7 +733,7 @@ index 0000000000..65a48bf4d2
 +    }
 +}
 diff --git a/crates/horizon-client/src/game/runtime/loading_screen.rs b/crates/horizon-client/src/game/runtime/loading_screen.rs
-index 81d368e53d..f301f813aa 100644
+index 81d368e..f301f81 100644
 --- a/crates/horizon-client/src/game/runtime/loading_screen.rs
 +++ b/crates/horizon-client/src/game/runtime/loading_screen.rs
 @@ -36,7 +36,7 @@ pub(super) fn run_event_loop(mut game: Game<'_>) -> Result<()> {
@@ -713,7 +746,7 @@ index 81d368e53d..f301f813aa 100644
      narrator::stop();
      leave_fullscreen_after(&result, &mut game.settings);
 diff --git a/crates/horizon-client/src/game/runtime/no_resources.rs b/crates/horizon-client/src/game/runtime/no_resources.rs
-index dfb8aa90ae..b47c3cf7ee 100644
+index dfb8aa9..b47c3cf 100644
 --- a/crates/horizon-client/src/game/runtime/no_resources.rs
 +++ b/crates/horizon-client/src/game/runtime/no_resources.rs
 @@ -42,7 +42,7 @@ pub(super) fn show(looked_in: &std::path::Path, settings: &Settings) -> Result<(
@@ -726,7 +759,7 @@ index dfb8aa90ae..b47c3cf7ee 100644
  }
  
 diff --git a/crates/horizon-client/src/game/runtime/resource_loader.rs b/crates/horizon-client/src/game/runtime/resource_loader.rs
-index 1bd52bc748..86e0e455ca 100644
+index 1bd52bc..86e0e45 100644
 --- a/crates/horizon-client/src/game/runtime/resource_loader.rs
 +++ b/crates/horizon-client/src/game/runtime/resource_loader.rs
 @@ -305,7 +305,7 @@ pub(super) fn run_loading(
@@ -739,10 +772,25 @@ index 1bd52bc748..86e0e455ca 100644
      match &mut app {
          // Ready: splitscreen around P1's game.
 diff --git a/crates/horizon-client/src/game/runtime/window_handler.rs b/crates/horizon-client/src/game/runtime/window_handler.rs
-index e230325f5b..ca696197c4 100644
+index e230325..318c53a 100644
 --- a/crates/horizon-client/src/game/runtime/window_handler.rs
 +++ b/crates/horizon-client/src/game/runtime/window_handler.rs
-@@ -642,6 +642,42 @@ impl ApplicationHandler for Game<'_> {
+@@ -581,6 +581,14 @@ impl Game<'_> {
+ impl ApplicationHandler for Game<'_> {
+     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+         if self.window.is_some() {
++            // Android: back from the background the old surface is dead, so attach the new one now
++            // rather than after a lost frame.
++            #[cfg(target_os = "android")]
++            if let Some(renderer) = &mut self.renderer
++                && let Err(e) = renderer.recreate_surface()
++            {
++                log::warn!("Horizon: the new window surface did not attach: {e}");
++            }
+             return;
+         }
+         debug_keys::warm_debug_cpu();
+@@ -642,6 +650,42 @@ impl ApplicationHandler for Game<'_> {
          self.previous = Instant::now();
      }
      fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
@@ -786,7 +834,7 @@ index e230325f5b..ca696197c4 100644
              && !self.scripted_run()
              && !self.unclaimed_window
 diff --git a/crates/horizon-client/src/lib.rs b/crates/horizon-client/src/lib.rs
-index 34a4578059..2bf4628ba7 100644
+index 34a4578..2bf4628 100644
 --- a/crates/horizon-client/src/lib.rs
 +++ b/crates/horizon-client/src/lib.rs
 @@ -7,6 +7,7 @@ pub use horizon_client_lib::carrier_store;
@@ -799,7 +847,7 @@ index 34a4578059..2bf4628ba7 100644
  // dylib, and the allocator must be the one its code and the mods' executable share. The Windows and macOS archives
 diff --git a/crates/horizon-client/src/platform_loop.rs b/crates/horizon-client/src/platform_loop.rs
 new file mode 100644
-index 0000000000..a805cff0af
+index 0000000..a805cff
 --- /dev/null
 +++ b/crates/horizon-client/src/platform_loop.rs
 @@ -0,0 +1,80 @@
@@ -884,7 +932,7 @@ index 0000000000..a805cff0af
 +    }
 +}
 diff --git a/crates/horizon-guest-stack/Cargo.toml b/crates/horizon-guest-stack/Cargo.toml
-index 5ab0f447b4..6ba08d94ec 100644
+index 5ab0f44..6ba08d9 100644
 --- a/crates/horizon-guest-stack/Cargo.toml
 +++ b/crates/horizon-guest-stack/Cargo.toml
 @@ -9,5 +9,8 @@ description = "Guest stack reservations and executable startup without allocator
@@ -897,7 +945,7 @@ index 5ab0f447b4..6ba08d94ec 100644
  [lints]
  workspace = true
 diff --git a/crates/horizon-guest-stack/src/lib.rs b/crates/horizon-guest-stack/src/lib.rs
-index f6d7579eac..5972aedc4e 100644
+index f6d7579..5972aed 100644
 --- a/crates/horizon-guest-stack/src/lib.rs
 +++ b/crates/horizon-guest-stack/src/lib.rs
 @@ -62,8 +62,20 @@ pub fn run_main<R>(body: impl FnOnce() -> R) -> R {

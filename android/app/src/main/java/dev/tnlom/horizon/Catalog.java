@@ -170,12 +170,34 @@ final class Catalog {
 
     /** Downloads next to the target and renames only once size and SHA-256 match the registry. */
     static void install(Project project, File gameDir) throws IOException {
+        install(project, gameDir, null);
+    }
+
+    /** As above, telling `progress` how many bytes have been saved so far. */
+    static void install(Project project, File gameDir, java.util.function.LongConsumer progress)
+            throws IOException {
         File folder = new File(gameDir, project.folder());
         if (!folder.isDirectory() && !folder.mkdirs()) throw new IOException("не создать " + folder);
         File temp = new File(folder, project.file + ".part");
         try {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
-            try (OutputStream out = new java.security.DigestOutputStream(new FileOutputStream(temp), digest)) {
+            OutputStream counted = new java.io.FilterOutputStream(new FileOutputStream(temp)) {
+                private long total;
+
+                @Override
+                public void write(int b) throws IOException {
+                    out.write(b);
+                    total++;
+                }
+
+                @Override
+                public void write(byte[] buffer, int at, int length) throws IOException {
+                    out.write(buffer, at, length);
+                    total += length;
+                    if (progress != null) progress.accept(total);
+                }
+            };
+            try (OutputStream out = new java.security.DigestOutputStream(counted, digest)) {
                 get(project.url, out, project.size);
             }
             StringBuilder hex = new StringBuilder();
