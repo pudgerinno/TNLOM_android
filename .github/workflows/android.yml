@@ -21,6 +21,8 @@ jobs:
           mkdir -p horizon/third_party/winit
           tar -xzf winit.crate -C horizon/third_party/winit --strip-components=1
           patch -d horizon/third_party/winit -p1 < patches/winit-gamepad.patch
+          # Backgrounded, the window library must stop driving the game and sleep, not spin.
+          patch -d horizon/third_party/winit -p1 < patches/winit-lifecycle.patch
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: 17 }
       - name: NDK
