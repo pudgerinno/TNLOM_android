@@ -16,17 +16,3 @@
 Установи Termux (из F-Droid), положи `phone/prepare_on_phone.py` в `Download`, затем в Termux:
 `termux-setup-storage`, `pkg install -y python`, `python /sdcard/Download/prepare_on_phone.py`.
 Нужна своя копия 26.3, уже скачанная лаунчером на телефоне.
-
-## Первый запуск
-На стартовом экране дай доступ к файлам, импортируй `Horizon-26.3.zip` и нажми «Играть». Там же можно посмотреть и скопировать лог. Логи: `adb logcat | grep -i -E "horizon|rust|panic|wgpu"`.
-
-## Что сделано (patches/horizon-android.patch, база d9d51e87)
-- `platform_loop`: EventLoop с `AndroidApp`, аргументы из `HORIZON_ARGS` (на Android нет argv);
-- касание → мышь (один палец = ЛКМ) в основном окне: меню нажимаются;
-- крейт `horizon-android` (cdylib, `android_main`).
-
-## Не сделано / не проверено
-- Игровые экранные контролы (`horizon-client-render::touch` есть в Horizon, но не подключён): в мире пока не поиграть.
-- Loading/no-resources окна используют общий EventLoop, но касания там не переведены.
-- Жизненный цикл (сворачивание/surface), звук (`--no-default-features`), сборка зависимостей под `aarch64-linux-android` — не проверялись. На хосте проверен только `cargo check` Linux.
-- Pojav здесь не используется: он гонит Java-версию через JVM+GL4ES, Horizon нативный.
