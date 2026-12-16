@@ -515,10 +515,10 @@ index e9d0dfdaaa..9c4e4d450f 100644
      fn a_long_label_shrinks_to_fit_and_a_short_one_keeps_its_size() {
          let a = atlas();
 diff --git a/crates/horizon-client-render/src/touch/tests/custom.rs b/crates/horizon-client-render/src/touch/tests/custom.rs
-index 50728c998c..6e81a45b2e 100644
+index 50728c998c..87ef70d9b5 100644
 --- a/crates/horizon-client-render/src/touch/tests/custom.rs
 +++ b/crates/horizon-client-render/src/touch/tests/custom.rs
-@@ -185,3 +185,16 @@ fn custom_buttons_are_drawn() {
+@@ -185,3 +185,41 @@ fn custom_buttons_are_drawn() {
      t.settings.custom_buttons[0].layouts[0].opacity = 0.0;
      assert_eq!(count(&t), without);
  }
@@ -533,6 +533,31 @@ index 50728c998c..6e81a45b2e 100644
 +    assert!(t.key_events().is_empty());
 +    t.release_lost(|_| false);
 +    assert_eq!(t.key_events(), [("key.keyboard.z".into(), false)]);
++    assert_eq!(t.held_custom_tokens().count(), 0);
++}
++
++#[test]
++fn the_launchers_file_gives_working_buttons() {
++    let at = |x: f32, y: f32| serde_json::json!({"center":[x,y],"size":0.105,"opacity":0.65});
++    let row: Vec<_> = (0..14).map(|_| at(0.5, 0.5)).collect();
++    let json = serde_json::json!({
++        "button_visibility": [0,0,0,0,0,0,0,0,0,0,0,0,0,0],
++        "layouts": [row.clone(), row.clone(), row],
++        "custom_buttons": [{"key":"key.keyboard.space","label":"Jump","layouts":[at(0.3,0.25),at(0.3,0.25),at(0.3,0.25)]},
++                           {"key":"action:key.attack","label":"Hit","layouts":[at(0.4,0.25),at(0.4,0.25),at(0.4,0.25)]}]
++    });
++    let path = std::env::temp_dir().join("touch_test.json");
++    std::fs::write(&path, json.to_string()).unwrap();
++    let mut t = TouchControls::default();
++    t.force_crosshair = true;
++    t.settings = super::layout::Settings::load(&path);
++    assert_eq!(t.settings.custom_buttons.len(), 2);
++    t.viewport(2400, 1080);
++    let d = t.update(3, [0.3, 0.25], true, false);
++    assert_eq!(d, [0.0; 2]);
++    assert_eq!(t.key_events(), [("key.keyboard.space".into(), true)]);
++    assert_eq!(t.held_custom_tokens().collect::<Vec<_>>(), ["key.keyboard.space"]);
++    t.update(3, [0.3, 0.25], false, true);
 +    assert_eq!(t.held_custom_tokens().count(), 0);
 +}
 diff --git a/crates/horizon-client/src/entry.rs b/crates/horizon-client/src/entry.rs
@@ -655,10 +680,10 @@ index 3d4e512637..22a81258b7 100644
      }
 diff --git a/crates/horizon-client/src/game/interface/touch_input.rs b/crates/horizon-client/src/game/interface/touch_input.rs
 new file mode 100644
-index 0000000000..b402538d7b
+index 0000000000..5ff4fab974
 --- /dev/null
 +++ b/crates/horizon-client/src/game/interface/touch_input.rs
-@@ -0,0 +1,283 @@
+@@ -0,0 +1,297 @@
 +//! On-screen controls on Android: fingers drive `TouchControls`, whose state joins the
 +//! controller path. Attack and use act on the crosshair.
 +use super::*;
@@ -679,7 +704,14 @@ index 0000000000..b402538d7b
 +    let mut touch = TouchControls::default();
 +    touch.force_crosshair = true;
 +    if let Some(home) = std::env::var_os("HORIZON_HOME") {
-+        touch.settings = layout::Settings::load(&std::path::Path::new(&home).join("touch.json"));
++        let path = std::path::Path::new(&home).join("touch.json");
++        match std::fs::read(&path).map(|bytes| serde_json::from_slice::<layout::Settings>(&bytes)) {
++            Ok(Ok(_)) => {}
++            Ok(Err(error)) => eprintln!("[touch] touch.json is not usable, defaults are used: {error}"),
++            Err(error) => eprintln!("[touch] no touch.json ({error}), defaults are used"),
++        }
++        touch.settings = layout::Settings::load(&path);
++        eprintln!("[touch] {} own buttons", touch.settings.custom_buttons.len());
 +    }
 +    for control in [
 +        Control::Chat,
@@ -800,14 +832,17 @@ index 0000000000..b402538d7b
 +    /// go when none is, but not before a game tick has seen it (a quick tap would otherwise
 +    /// begin and end between two ticks and do nothing).
 +    pub(in crate::game) fn touch_custom_keys(&mut self) -> Result<()> {
-+        // The edges the controls queue are not needed: the held set says it all.
-+        drop(self.pad.touch.key_events());
++        let edges = self.pad.touch.key_events();
 +        let playing = self.touch_playing();
-+        let wanted: std::collections::BTreeSet<String> = if playing {
++        let mut wanted: std::collections::BTreeSet<String> = if playing {
 +            self.pad.touch.held_custom_tokens().map(str::to_owned).collect()
 +        } else {
 +            Default::default()
 +        };
++        // A tap shorter than a frame is over before this runs: its press is still queued.
++        if playing {
++            wanted.extend(edges.into_iter().filter(|(_, down)| *down).map(|(token, _)| token));
++        }
 +        let ticks = self.ticks;
 +        let release: Vec<String> = self
 +            .pad
@@ -832,6 +867,7 @@ index 0000000000..b402538d7b
 +    /// One key or key mapping going down or up, as a keyboard or mouse would send it.
 +    fn touch_token(&mut self, token: &str, down: bool) -> Result<()> {
 +        use horizon_client::keybinds::{KeyBinds, key_code, mouse_button};
++        eprintln!("[touch] {} {token}", if down { "press" } else { "release" });
 +        let token = match token.strip_prefix("action:") {
 +            Some(mapping) => KeyBinds::default_of(mapping),
 +            None => token,
@@ -860,14 +896,17 @@ index 0000000000..b402538d7b
 +            return PadState::default();
 +        }
 +        #[cfg(target_os = "android")]
-+        self.pad.touch.release_lost(|id| {
-+            id >= 64
-+                || winit::platform::android::ACTIVE_POINTERS
-+                    .load(std::sync::atomic::Ordering::Relaxed)
-+                    >> id
-+                    & 1
-+                    == 1
-+        });
++        {
++            use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
++            // Only a finger that was seen down and is not any more is a lost one: if the window
++            // library never reports fingers, none is taken for lost.
++            static SEEN: AtomicU64 = AtomicU64::new(0);
++            let down = winit::platform::android::ACTIVE_POINTERS.load(Relaxed);
++            let seen = SEEN.fetch_or(down, Relaxed) | down;
++            self.pad
++                .touch
++                .release_lost(|id| id >= 64 || (down >> id) & 1 == 1 || (seen >> id) & 1 == 0);
++        }
 +        let mut state = self.pad.touch.poll_state();
 +        // A short tap places or uses once; a held finger mines (see `poll_state`).
 +        if self.pad.touch.take_tap().is_some() {

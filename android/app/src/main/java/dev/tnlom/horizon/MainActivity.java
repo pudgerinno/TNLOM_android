@@ -13,6 +13,7 @@ public class MainActivity extends NativeActivity {
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         hideSystemBars();
+        KeyboardButton.attach(this);
         preferHighestRefreshRate();
         keepProcessAlive(true);
     }

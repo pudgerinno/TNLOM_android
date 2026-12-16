@@ -863,6 +863,14 @@ public class LauncherActivity extends Activity {
             toast("Сохранено");
         }, 52);
 
+        section("Клавиатура");
+        LinearLayout keyboard = card();
+        switchRow(keyboard, "Кнопка клавиатуры в игре",
+                "Значок ⌨ поверх меню и игры. Касание открывает клавиатуру, долгое нажатие закрывает, "
+                        + "перетаскивание двигает значок.",
+                KeyboardButton.visible(this),
+                (button, on) -> KeyboardButton.setVisible(this, on));
+
         section("Задержка ввода");
         LinearLayout lat = card();
         switchRow(lat, "Режим малой задержки",
