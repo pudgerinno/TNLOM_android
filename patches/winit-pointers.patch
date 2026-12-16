@@ -1,10 +1,40 @@
 
 --- a/src/platform/android.rs	2026-12-15 15:23:43.174944254 +0500
-+++ b/src/platform/android.rs	2026-12-15 15:23:43.196434832 +0500
-@@ -75,6 +75,9 @@
++++ b/src/platform/android.rs	2026-12-16 07:59:27.941804286 +0500
+@@ -75,6 +75,39 @@
  
  use self::activity::{AndroidApp, ConfigurationRef, Rect};
  
++/// A key event as a hardware keyboard's: for on-screen buttons that press keys. The logical key is
++/// the named key, else the character, else unidentified; text is that key's text on a press.
++pub fn key_event(
++    physical_key: crate::keyboard::PhysicalKey,
++    named: Option<crate::keyboard::NamedKey>,
++    character: Option<&str>,
++    pressed: bool,
++) -> crate::event::KeyEvent {
++    use crate::keyboard::{Key, KeyLocation, NativeKey};
++    let logical_key = match (named, character) {
++        (Some(named), _) => Key::Named(named),
++        (None, Some(character)) => Key::Character(smol_str::SmolStr::new(character)),
++        (None, None) => Key::Unidentified(NativeKey::Unidentified),
++    };
++    let text = if pressed { logical_key.to_text().map(smol_str::SmolStr::new) } else { None };
++    crate::event::KeyEvent {
++        physical_key,
++        logical_key,
++        text,
++        location: KeyLocation::Standard,
++        state: if pressed {
++            crate::event::ElementState::Pressed
++        } else {
++            crate::event::ElementState::Released
++        },
++        repeat: false,
++        platform_specific: crate::platform_impl::KeyEventExtra {},
++    }
++}
++
 +/// A bit per finger id that is down (ids 0-63).
 +pub static ACTIVE_POINTERS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 +
