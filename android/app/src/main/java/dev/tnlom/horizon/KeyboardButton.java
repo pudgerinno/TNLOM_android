@@ -67,10 +67,19 @@ final class KeyboardButton {
         write(context, value);
     }
 
-    /** Puts the button over the activity's content, unless it is turned off. */
+    private static android.widget.PopupWindow popup;
+
+    /**
+     * Puts the button over the game, unless it is turned off. A native activity draws straight
+     * into its window's surface and no view of it is ever shown, so the button is a window of
+     * its own on top: call this once the activity's window is on screen (it has focus).
+     */
     static void attach(Activity activity) {
+        if (popup != null) return;
         float[] saved = read(activity);
         if (saved[0] == 0) return;
+        View root = activity.getWindow().getDecorView();
+        if (root.getWindowToken() == null || root.getWidth() == 0) return;
         float density = activity.getResources().getDisplayMetrics().density;
         int size = Math.round(SIZE_DP * density);
 
@@ -79,60 +88,52 @@ final class KeyboardButton {
         button.setTextColor(Color.WHITE);
         button.setTextSize(20);
         button.setGravity(Gravity.CENTER);
-        button.setAlpha(0.8f);
         GradientDrawable shape = new GradientDrawable();
         shape.setShape(GradientDrawable.OVAL);
         shape.setColor(0xCC08080D);
         shape.setStroke(Math.round(2 * density), 0xFF5B8CFF);
         button.setBackground(shape);
+        button.setAlpha(0.85f);
 
-        FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(size, size);
-        activity.addContentView(button, params);
-
-        // Placed once the screen's size is known, then kept as fractions.
-        View root = activity.getWindow().getDecorView();
+        popup = new android.widget.PopupWindow(button, size, size, false);
+        popup.setClippingEnabled(false);
+        popup.setTouchable(true);
         float[] place = {saved[1], saved[2]};
-        Runnable put = () -> {
-            button.setX(place[0] * root.getWidth() - size / 2f);
-            button.setY(place[1] * root.getHeight() - size / 2f);
-        };
-        root.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> put.run());
-        root.post(put);
+        int[] at = {Math.round(place[0] * root.getWidth() - size / 2f),
+                Math.round(place[1] * root.getHeight() - size / 2f)};
+        popup.showAtLocation(root, Gravity.TOP | Gravity.START, at[0], at[1]);
 
         InputMethodManager input = (InputMethodManager) activity.getSystemService(Context.INPUT_METHOD_SERVICE);
-        View decor = root;
         int slop = ViewConfiguration.get(activity).getScaledTouchSlop();
         int longPress = ViewConfiguration.getLongPressTimeout();
         float[] down = new float[4];
         boolean[] moved = {false}, hidden = {false};
-        Runnable hide = () -> {
-            hidden[0] = true;
-            input.hideSoftInputFromWindow(decor.getWindowToken(), 0);
-        };
         button.setOnTouchListener((v, event) -> {
             switch (event.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
                     down[0] = event.getRawX();
                     down[1] = event.getRawY();
-                    down[2] = button.getX();
-                    down[3] = button.getY();
+                    down[2] = at[0];
+                    down[3] = at[1];
                     moved[0] = false;
                     hidden[0] = false;
-                    button.postDelayed(() -> {
-                        if (!moved[0] && button.isPressed()) hide.run();
-                    }, longPress);
                     button.setPressed(true);
+                    button.postDelayed(() -> {
+                        if (!moved[0] && button.isPressed()) {
+                            hidden[0] = true;
+                            input.hideSoftInputFromWindow(root.getWindowToken(), 0);
+                        }
+                    }, longPress);
                     return true;
                 case MotionEvent.ACTION_MOVE:
                     float dx = event.getRawX() - down[0], dy = event.getRawY() - down[1];
                     if (!moved[0] && Math.hypot(dx, dy) > slop) moved[0] = true;
                     if (moved[0]) {
-                        float x = Math.max(0, Math.min(root.getWidth() - size, down[2] + dx));
-                        float y = Math.max(0, Math.min(root.getHeight() - size, down[3] + dy));
-                        button.setX(x);
-                        button.setY(y);
-                        place[0] = (x + size / 2f) / root.getWidth();
-                        place[1] = (y + size / 2f) / root.getHeight();
+                        at[0] = Math.round(Math.max(0, Math.min(root.getWidth() - size, down[2] + dx)));
+                        at[1] = Math.round(Math.max(0, Math.min(root.getHeight() - size, down[3] + dy)));
+                        popup.update(at[0], at[1], -1, -1);
+                        place[0] = (at[0] + size / 2f) / root.getWidth();
+                        place[1] = (at[1] + size / 2f) / root.getHeight();
                     }
                     return true;
                 case MotionEvent.ACTION_UP:
@@ -140,8 +141,8 @@ final class KeyboardButton {
                     if (moved[0]) {
                         write(activity, new float[] {1, place[0], place[1]});
                     } else if (!hidden[0]) {
-                        decor.requestFocus();
-                        input.showSoftInput(decor, InputMethodManager.SHOW_FORCED);
+                        root.requestFocus();
+                        input.showSoftInput(root, InputMethodManager.SHOW_FORCED);
                     }
                     return true;
                 case MotionEvent.ACTION_CANCEL:
@@ -151,5 +152,12 @@ final class KeyboardButton {
                     return true;
             }
         });
+    }
+
+    static void detach() {
+        if (popup != null) {
+            popup.dismiss();
+            popup = null;
+        }
     }
 }

@@ -13,13 +13,13 @@ public class MainActivity extends NativeActivity {
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         hideSystemBars();
-        KeyboardButton.attach(this);
         preferHighestRefreshRate();
         keepProcessAlive(true);
     }
 
     @Override
     protected void onDestroy() {
+        KeyboardButton.detach();
         keepProcessAlive(false);
         super.onDestroy();
     }
@@ -43,7 +43,11 @@ public class MainActivity extends NativeActivity {
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
-        if (hasFocus) hideSystemBars();
+        if (hasFocus) {
+            hideSystemBars();
+            // The window is on screen now, so the button's own window can sit over it.
+            getWindow().getDecorView().post(() -> KeyboardButton.attach(this));
+        }
     }
 
     private void hideSystemBars() {
