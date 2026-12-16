@@ -21,7 +21,7 @@ diff -ru /tmp/winit.orig/src/platform_impl/android/mod.rs third_party/winit/src/
          match event {
 +            // A stick or trigger of a gamepad: not a finger, so it is stored for the game to read.
 +            InputEvent::MotionEvent(motion_event)
-+                if motion_event.source() == android_activity::input::Source::Joystick =>
++                if motion_event.source().is_joystick_class() =>
 +            {
 +                use android_activity::input::Axis;
 +                let pointer = motion_event.pointer_at_index(0);

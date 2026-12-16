@@ -104,8 +104,22 @@ public class MainActivity extends NativeActivity {
         super.onWindowFocusChanged(hasFocus);
         if (hasFocus) {
             hideSystemBars();
+            unbufferedInput();
             // The window is on screen now, so the button's own window can sit over it.
             getWindow().getDecorView().post(() -> KeyboardButton.attach(this));
+        }
+    }
+
+    /**
+     * Ask Android to hand stick and touch events over as they arrive instead of batching them
+     * with the next frame. Needs Android 12; older versions simply keep the default.
+     */
+    private void unbufferedInput() {
+        if (android.os.Build.VERSION.SDK_INT < 31) return;
+        try {
+            // SOURCE_CLASS_JOYSTICK | SOURCE_CLASS_POINTER | SOURCE_CLASS_POSITION
+            getWindow().getDecorView().requestUnbufferedDispatch(0x01000010 | 0x2 | 0x8);
+        } catch (Throwable ignored) {
         }
     }
 
