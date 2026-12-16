@@ -4,7 +4,9 @@ import android.app.NativeActivity;
 import android.content.Intent;
 import android.os.Build;
 import android.os.Bundle;
+import android.hardware.input.InputManager;
 import android.view.Display;
+import android.view.InputDevice;
 import android.view.WindowManager;
 
 /** The game itself. Runs in its own process, so every start of the native code is a fresh one. */
@@ -14,14 +16,71 @@ public class MainActivity extends NativeActivity {
         super.onCreate(state);
         hideSystemBars();
         preferHighestRefreshRate();
+        watchGamepads();
         keepProcessAlive(true);
     }
 
     @Override
     protected void onDestroy() {
+        stopWatchingGamepads();
         KeyboardButton.detach();
         keepProcessAlive(false);
         super.onDestroy();
+    }
+
+    private InputManager.InputDeviceListener gamepadListener;
+
+    /** Tells the game, through {@code gamepad.txt}, whether a gamepad is connected right now. */
+    private void watchGamepads() {
+        InputManager manager = (InputManager) getSystemService(INPUT_SERVICE);
+        if (manager == null) return;
+        gamepadListener = new InputManager.InputDeviceListener() {
+            @Override
+            public void onInputDeviceAdded(int id) {
+                writeGamepad();
+            }
+
+            @Override
+            public void onInputDeviceRemoved(int id) {
+                writeGamepad();
+            }
+
+            @Override
+            public void onInputDeviceChanged(int id) {
+                writeGamepad();
+            }
+        };
+        manager.registerInputDeviceListener(gamepadListener, null);
+        writeGamepad();
+    }
+
+    private void stopWatchingGamepads() {
+        InputManager manager = (InputManager) getSystemService(INPUT_SERVICE);
+        if (manager != null && gamepadListener != null) manager.unregisterInputDeviceListener(gamepadListener);
+        gamepadListener = null;
+        writeGamepadFile(false);
+    }
+
+    private void writeGamepad() {
+        boolean found = false;
+        for (int id : InputDevice.getDeviceIds()) {
+            InputDevice device = InputDevice.getDevice(id);
+            if (device == null || device.isVirtual()) continue;
+            int sources = device.getSources();
+            if ((sources & InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD
+                    || (sources & InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK) {
+                found = true;
+            }
+        }
+        writeGamepadFile(found);
+    }
+
+    private void writeGamepadFile(boolean connected) {
+        try (java.io.FileOutputStream out = new java.io.FileOutputStream(new java.io.File(getFilesDir(), "gamepad.txt"))) {
+            out.write((connected ? "1" : "0").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        } catch (java.io.IOException e) {
+            // Without the file the on-screen controls simply stay.
+        }
     }
 
     /** A foreground service makes Android keep the minimised game instead of stopping it. */

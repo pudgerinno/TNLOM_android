@@ -225,10 +225,48 @@ index 0000000000..b5d255c949
 +    std::process::exit(0);
 +}
 diff --git a/crates/horizon-client-render/src/touch.rs b/crates/horizon-client-render/src/touch.rs
-index 5b482b1d67..9fdd775905 100644
+index 5b482b1d67..b0f197b176 100644
 --- a/crates/horizon-client-render/src/touch.rs
 +++ b/crates/horizon-client-render/src/touch.rs
-@@ -538,6 +538,25 @@ impl TouchControls {
+@@ -67,6 +67,11 @@ enum Role {
+ /// [`Self::update`] and reads [`Self::poll_state`] once a tick.
+ #[derive(Default)]
+ pub struct TouchControls {
++    /// When each finger on the attack button landed: it holds the attack only after
++    /// [`Self::attack_hold`]; before that a tap attacks once.
++    attack_since: BTreeMap<u64, Instant>,
++    /// How long a finger stays on the attack button before it holds the attack down.
++    pub attack_hold: std::time::Duration,
+     pub settings: Settings,
+     /// The game needs the crosshair whatever the scheme.
+     pub force_crosshair: bool,
+@@ -414,6 +419,7 @@ impl TouchControls {
+     }
+ 
+     fn lift(&mut self, id: u64) {
++        self.attack_since.remove(&id);
+         let Some((
+             Role::Look {
+                 start,
+@@ -501,6 +507,9 @@ impl TouchControls {
+             },
+         };
+         self.fingers.insert(id, (role, point));
++        if matches!(role, Role::Button(Button::RightTrigger)) {
++            self.attack_since.insert(id, Instant::now());
++        }
+         // Latch the press so a tap shorter than a tick still reaches the game.
+         match role {
+             Role::Button(Button::LeftTrigger) => self.pending.triggers[0] = 1.0,
+@@ -515,6 +524,7 @@ impl TouchControls {
+     pub fn clear(&mut self) {
+         self.inventory_shift = false;
+         self.clear_custom();
++        self.attack_since.clear();
+         self.fingers.clear();
+         self.last_sneak_tap = None;
+         self.sprint_latched = false;
+@@ -538,6 +548,25 @@ impl TouchControls {
          self.pending_tap.take()
      }
  
@@ -254,6 +292,34 @@ index 5b482b1d67..9fdd775905 100644
      /// Key or action presses for the game's key bindings since the last call.
      pub fn key_events(&mut self) -> Vec<(String, bool)> {
          std::mem::take(&mut self.key_events)
+@@ -608,7 +637,7 @@ impl TouchControls {
+         if self.settings.sprint_toggle && self.settings.sprint_button && self.sprint_latched {
+             state.set(Button::LeftStick, true);
+         }
+-        for (role, point) in self.fingers.values() {
++        for (id, (role, point)) in &self.fingers {
+             match role {
+                 Role::Move(anchor) => {
+                     let radius = self.placement(Control::Move).size / 2.0;
+@@ -632,7 +661,17 @@ impl TouchControls {
+                     }
+                 }
+                 Role::Button(Button::LeftTrigger) | Role::Shield => state.triggers[0] = 1.0,
+-                Role::Button(Button::RightTrigger) => state.triggers[1] = 1.0,
++                Role::Button(Button::RightTrigger) => {
++                    // A tap attacks once (see `land`); only a finger that stays holds it.
++                    let ready = self.attack_hold.is_zero()
++                        || self
++                            .attack_since
++                            .get(id)
++                            .is_none_or(|since| since.elapsed() >= self.attack_hold);
++                    if ready {
++                        state.triggers[1] = 1.0;
++                    }
++                }
+                 Role::Button(b) => state.set(*b, true),
+                 Role::Look { .. } | Role::Ignore => {}
+             }
 diff --git a/crates/horizon-client-render/src/touch/custom.rs b/crates/horizon-client-render/src/touch/custom.rs
 index 370a33d409..c79fdeb66a 100644
 --- a/crates/horizon-client-render/src/touch/custom.rs
@@ -515,10 +581,10 @@ index e9d0dfdaaa..9c4e4d450f 100644
      fn a_long_label_shrinks_to_fit_and_a_short_one_keeps_its_size() {
          let a = atlas();
 diff --git a/crates/horizon-client-render/src/touch/tests/custom.rs b/crates/horizon-client-render/src/touch/tests/custom.rs
-index 50728c998c..87ef70d9b5 100644
+index 50728c998c..8c2569f806 100644
 --- a/crates/horizon-client-render/src/touch/tests/custom.rs
 +++ b/crates/horizon-client-render/src/touch/tests/custom.rs
-@@ -185,3 +185,41 @@ fn custom_buttons_are_drawn() {
+@@ -185,3 +185,57 @@ fn custom_buttons_are_drawn() {
      t.settings.custom_buttons[0].layouts[0].opacity = 0.0;
      assert_eq!(count(&t), without);
  }
@@ -560,6 +626,22 @@ index 50728c998c..87ef70d9b5 100644
 +    t.update(3, [0.3, 0.25], false, true);
 +    assert_eq!(t.held_custom_tokens().count(), 0);
 +}
++
++#[test]
++fn the_attack_button_attacks_once_and_holds_only_after_the_delay() {
++    let mut t = TouchControls::default();
++    t.viewport(1920, 1080);
++    t.attack_hold = std::time::Duration::from_millis(40);
++    let [x, y] = t.settings.layouts[0][Control::Attack as usize].center;
++    t.update(1, [x, y], true, false);
++    // The landing is one pulse; the finger does not hold yet.
++    assert_eq!(t.poll_state().triggers[1], 1.0);
++    assert_eq!(t.state().triggers[1], 0.0);
++    std::thread::sleep(std::time::Duration::from_millis(60));
++    assert_eq!(t.state().triggers[1], 1.0);
++    t.update(1, [x, y], false, true);
++    assert_eq!(t.state().triggers[1], 0.0);
++}
 diff --git a/crates/horizon-client/src/entry.rs b/crates/horizon-client/src/entry.rs
 index 40f2cc7d4a..c6d7b8b6f7 100644
 --- a/crates/horizon-client/src/entry.rs
@@ -587,7 +669,7 @@ index 1c2d9ae6fc..78479922ae 100644
      window::{CursorGrabMode, Window, WindowId},
  };
 diff --git a/crates/horizon-client/src/game/interface/pad/mod.rs b/crates/horizon-client/src/game/interface/pad/mod.rs
-index 59ea567278..a0c975e5b5 100644
+index 59ea567278..fa0e27acd1 100644
 --- a/crates/horizon-client/src/game/interface/pad/mod.rs
 +++ b/crates/horizon-client/src/game/interface/pad/mod.rs
 @@ -62,6 +62,14 @@ fn style_named(name: &str) -> Result<GlyphStyle> {
@@ -651,6 +733,15 @@ index 59ea567278..a0c975e5b5 100644
          // A person's pad, for `input-log` and the repro recording; the virtual
          // pad is an agent's `pad` line and is recorded as that.
          let hardware_edges = self.pad.hardware_edges(hardware);
+@@ -493,7 +524,7 @@ impl Game<'_> {
+             }
+         }
+         let edges = self.pad.edges.update(&state, threshold);
+-        if activity && self.pad_focused() {
++        if activity && self.pad_focused() && self.pad_counts_as_used() {
+             self.last_input = Instant::now();
+             self.pad.in_use = true;
+             self.pad.keyboard_took_over = false;
 @@ -549,6 +580,16 @@ impl Game<'_> {
          self.pad_menu_frame(event_loop);
      }
@@ -682,10 +773,10 @@ index 3d4e512637..22a81258b7 100644
      }
 diff --git a/crates/horizon-client/src/game/interface/touch_input.rs b/crates/horizon-client/src/game/interface/touch_input.rs
 new file mode 100644
-index 0000000000..6315fa67d6
+index 0000000000..ea70f94a55
 --- /dev/null
 +++ b/crates/horizon-client/src/game/interface/touch_input.rs
-@@ -0,0 +1,372 @@
+@@ -0,0 +1,409 @@
 +//! On-screen controls on Android: fingers drive `TouchControls`, whose state joins the
 +//! controller path. Attack and use act on the crosshair.
 +use super::*;
@@ -713,6 +804,12 @@ index 0000000000..6315fa67d6
 +            Err(error) => eprintln!("[touch] no touch.json ({error}), defaults are used"),
 +        }
 +        touch.settings = layout::Settings::load(&path);
++        // How long a finger stays on the attack button before it holds the attack (launcher).
++        let hold = std::fs::read_to_string(std::path::Path::new(&home).join("touch_hold_ms.txt"))
++            .ok()
++            .and_then(|text| text.trim().parse::<u64>().ok())
++            .map_or(120, |ms| ms.min(1000));
++        touch.attack_hold = std::time::Duration::from_millis(hold);
 +        eprintln!("[touch] {} own buttons", touch.settings.custom_buttons.len());
 +    }
 +    for control in [
@@ -727,6 +824,26 @@ index 0000000000..6315fa67d6
 +        touch.settings.button_visibility[control as usize] = layout::HIDDEN;
 +    }
 +    touch
++}
++
++/// Whether a gamepad is connected: the launcher's game screen writes `gamepad.txt` (1 or 0)
++/// when one comes or goes. Read at most once a second.
++fn controller_connected() -> bool {
++    use std::sync::Mutex;
++    static CACHE: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
++    let Ok(mut cache) = CACHE.lock() else {
++        return false;
++    };
++    if let Some((at, value)) = *cache
++        && at.elapsed() < Duration::from_secs(1)
++    {
++        return value;
++    }
++    let value = std::env::var_os("HORIZON_HOME")
++        .and_then(|home| std::fs::read_to_string(std::path::Path::new(&home).join("gamepad.txt")).ok())
++        .is_some_and(|text| text.trim() == "1");
++    *cache = Some((Instant::now(), value));
++    value
 +}
 +
 +impl Game<'_> {
@@ -749,7 +866,13 @@ index 0000000000..6315fa67d6
 +        {
 +            REAL_PAD.store(true, Ordering::Relaxed);
 +        }
-+        self.touch_playing() || REAL_PAD.load(Ordering::Relaxed)
++        self.touch_playing() || REAL_PAD.load(Ordering::Relaxed) || controller_connected()
++    }
++
++    /// Whether a gamepad being used (not just connected) counts as the pad being in use: on
++    /// Android the touch controls feed the same path, and their hints would show otherwise.
++    pub(in crate::game) fn pad_counts_as_used(&self) -> bool {
++        !cfg!(target_os = "android") || REAL_PAD.load(Ordering::Relaxed)
 +    }
 +
 +    /// The controller path is off: not on Android, controllers disabled; on Android, see above.
@@ -780,6 +903,11 @@ index 0000000000..6315fa67d6
 +        let Some((width, height)) = self.touch_size() else {
 +            return;
 +        };
++        // With a controller connected the on-screen controls are gone: fingers do nothing in play.
++        if controller_connected() {
++            self.pad.touch.clear();
++            return;
++        }
 +        self.pad.touch.viewport(width, height);
 +        self.pad.touch_device = Some(finger.device_id);
 +        self.captured = true;
@@ -1031,7 +1159,7 @@ index 0000000000..6315fa67d6
 +    }
 +
 +    pub(in crate::game) fn draw_touch(&self, batch: &mut HudBatch) {
-+        if self.touch_playing() {
++        if self.touch_playing() && !controller_connected() {
 +            self.pad.touch.draw(batch, &self.gui.atlas);
 +        }
 +    }

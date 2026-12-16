@@ -835,6 +835,25 @@ public class LauncherActivity extends Activity {
         EditText name = field("Player", nick(), InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         name.setFilters(new InputFilter[] {new InputFilter.LengthFilter(16)});
 
+        section("Управление");
+        note("Через сколько миллисекунд палец на кнопке удара начинает зажимать удар. Короткое касание бьёт один раз. "
+                + "Меньше 17 мс (один кадр) нет смысла: касание не отличить от зажатия.");
+        EditText hold = field("120", prefs.getString("attack_hold", "120"), InputType.TYPE_CLASS_NUMBER);
+        primary(content, "Сохранить задержку", v -> {
+            String value = hold.getText().toString().trim();
+            if (value.isEmpty() || value.length() > 4 || Integer.parseInt(value) > 1000) {
+                toast("Задержка: от 0 до 1000 мс");
+                return;
+            }
+            prefs.edit().putString("attack_hold", value).apply();
+            try (java.io.FileOutputStream out = new java.io.FileOutputStream(new File(getFilesDir(), "touch_hold_ms.txt"))) {
+                out.write(value.getBytes(StandardCharsets.UTF_8));
+                toast("Сохранено");
+            } catch (IOException e) {
+                toast("Не удалось сохранить: " + e.getMessage());
+            }
+        }, 48);
+
         section("Запуск");
         note("Дальность прорисовки, 2–128 чанков. Пусто — как в настройках игры (в режиме малой задержки 8).");
         EditText distance = field("12", prefs.getString("distance", ""), InputType.TYPE_CLASS_NUMBER);
