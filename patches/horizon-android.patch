@@ -771,6 +771,20 @@ index 3d4e512637..22a81258b7 100644
          self.draw_pad_radial(batch);
          self.draw_pad_cursor(batch);
      }
+diff --git a/crates/horizon-client/src/game/interface/play_input.rs b/crates/horizon-client/src/game/interface/play_input.rs
+index 89557f3ff5..c65836776c 100644
+--- a/crates/horizon-client/src/game/interface/play_input.rs
++++ b/crates/horizon-client/src/game/interface/play_input.rs
+@@ -486,6 +486,9 @@ impl Game<'_> {
+         };
+         match source {
+             Source::Keyboard | Source::Agent | Source::Mod => self.input_holds(mapping),
++            // A phone's on-screen buttons and gamepad are the only source: a stale mouse or key
++            // record must never keep an attack held after its button was let go.
++            Source::Pad if cfg!(target_os = "android") => false,
+             Source::Pad => self.physical_input_holds(Err(button)),
+         }
+     }
 diff --git a/crates/horizon-client/src/game/interface/touch_input.rs b/crates/horizon-client/src/game/interface/touch_input.rs
 new file mode 100644
 index 0000000000..5cc06e8ed8
