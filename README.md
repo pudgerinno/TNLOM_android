@@ -1,4 +1,4 @@
-# Horizon для Android (dev, Poco X6 Pro 5G)
+# Horizon для Android
 
 Нативный Horizon (Rust + wgpu/Vulkan) в виде NativeActivity-приложения. Это **ранний каркас**: ни разу не собирался под Android и не запускался на устройстве.
 
