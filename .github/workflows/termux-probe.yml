@@ -1,0 +1,54 @@
+name: Termux toolchain probe
+# Looks at Termux's Rust toolchain packages for aarch64 and prints what an in-app build would need:
+# their size, the dependency closure and whether the binaries hard-code /data/data/com.termux.
+# Builds nothing and changes nothing: read the log of the "Probe" step.
+on:
+  workflow_dispatch:
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Probe
+        run: |
+          set -u
+          base=https://packages.termux.dev/apt/termux-main
+          mkdir -p /tmp/p && cd /tmp/p
+          curl -fsSL "$base/dists/stable/main/binary-aarch64/Packages.xz" | xz -dc > Packages
+          # Dependency closure of rust, from the Depends lines (first alternative, no versions).
+          python3 - <<'PY' > closure.txt
+          import re
+          pk = {}
+          for block in open("Packages").read().split("\n\n"):
+              f = dict(l.split(": ", 1) for l in block.split("\n") if ": " in l and not l.startswith(" "))
+              if "Package" in f:
+                  pk[f["Package"]] = f
+          seen, todo = [], ["rust"]
+          while todo:
+              n = todo.pop()
+              if n in seen or n not in pk:
+                  continue
+              seen.append(n)
+              for dep in pk[n].get("Depends", "").split(","):
+                  dep = re.sub(r"\(.*?\)", "", dep.split("|")[0]).strip()
+                  if dep:
+                      todo.append(dep)
+          total = 0
+          for n in seen:
+              size = int(pk[n].get("Size", 0)); total += size
+              print(n, pk[n]["Version"], size, pk[n]["Filename"])
+          print("TOTAL_BYTES", total)
+          PY
+          echo "== packages the toolchain needs (name version bytes file)"; cat closure.txt
+          for f in $(grep -v '^TOTAL' closure.txt | awk '{print $4}'); do
+            curl -fsSL "$base/$f" -o "$(basename "$f")" || echo "missing $f"
+          done
+          mkdir x && for d in *.deb; do dpkg-deb -x "$d" x; done
+          echo "== files that mention com.termux"
+          grep -rIl "com.termux" x | head -20
+          echo "== RUNPATH / interpreter of the main binaries"
+          for b in rustc cargo clang ld.lld; do
+            p="$(find x -name "$b" -type f | head -1)"; [ -n "$p" ] && { echo "-- $p"; readelf -d "$p" 2>/dev/null | grep -E "RUNPATH|RPATH|NEEDED" | head -8; readelf -l "$p" 2>/dev/null | grep -i interp -A1 | head -2; }
+          done
+          echo "== sysroot rustc reports"; find x -name "librustc_driver*" | head -2
+          du -sh x
