@@ -1,0 +1,1479 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 5f134a8f05..5388de5837 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -201,6 +201,15 @@ version = "1.0.105"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
+ 
++[[package]]
++name = "ar_archive_writer"
++version = "0.5.5"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "523e5e187fff36fcb8d1d19ccf0ca4ca43ec3d158316057f66dc6f72716bc5ec"
++dependencies = [
++ "object 0.39.1",
++]
++
+ [[package]]
+ name = "arbitrary"
+ version = "1.5.0"
+@@ -2321,6 +2330,17 @@ dependencies = [
+ name = "horizon-addresses"
+ version = "0.1.0"
+ 
++[[package]]
++name = "horizon-android"
++version = "0.1.0"
++dependencies = [
++ "horizon-client",
++ "horizon-game",
++ "horizon-guest-stack",
++ "libc",
++ "winit",
++]
++
+ [[package]]
+ name = "horizon-anticheat"
+ version = "0.1.0"
+@@ -2798,6 +2818,7 @@ name = "horizon-guest-stack"
+ version = "0.1.0"
+ dependencies = [
+  "libc",
++ "stacker",
+ ]
+ 
+ [[package]]
+@@ -5638,6 +5659,16 @@ dependencies = [
+  "thiserror 2.0.21",
+ ]
+ 
++[[package]]
++name = "psm"
++version = "0.1.32"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "4dcd034599e63b970727f70d79e02d62390a4a84f7c6b827c27c46d5ac3fa622"
++dependencies = [
++ "ar_archive_writer",
++ "cc",
++]
++
+ [[package]]
+ name = "pulley-interpreter"
+ version = "50.0.4"
+@@ -6587,6 +6618,19 @@ version = "1.2.1"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
+ 
++[[package]]
++name = "stacker"
++version = "0.1.25"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "707f49d46706bacf8a2b00d51dace3f9de527c13eec3778f570c411f89e69967"
++dependencies = [
++ "cc",
++ "cfg-if",
++ "libc",
++ "psm",
++ "windows-sys 0.61.2",
++]
++
+ [[package]]
+ name = "static_assertions"
+ version = "1.1.0"
+@@ -8404,8 +8448,6 @@ checksum = "589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec"
+ [[package]]
+ name = "winit"
+ version = "0.30.13"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "a6755fa58a9f8350bd1e472d4c3fcc25f824ec358933bba33306d0b63df5978d"
+ dependencies = [
+  "ahash",
+  "android-activity",
+diff --git a/Cargo.toml b/Cargo.toml
+index 1e60ab6b5e..dd08f0b2c3 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -1,6 +1,7 @@
+ [workspace]
+ exclude = ["crates/horizon-telemetry-server", "launcher", "crates/horizon-mod-registry", "third_party/wgpu-hal", "third_party/naga", "third_party/libmimalloc-sys", "tools/fixtures/paper-trace-mod"]
+ members = [
++    "crates/horizon-android",
+     "crates/horizon-guest-stack",
+     "crates/horizon-mod-vocab",
+     "crates/horizon-game-discovery",
+@@ -117,6 +118,8 @@ large_enum_variant = "allow"
+ # Drop this and the folder once a wgpu release has these fixes.
+ [patch.crates-io]
+ wgpu-hal = { path = "third_party/wgpu-hal" }
++# Android gamepad axes; the build workflow unpacks and patches it (patches/winit-gamepad.patch).
++winit = { path = "third_party/winit" }
+ # naga 30.0.1, with fixes to its GLSL frontend and override branch pruning in its backend pass (THIRD_PARTY_NOTICES.md).
+ naga = { path = "third_party/naga" }
+ # libmimalloc-sys 0.1.49 whose mimalloc v3 counts bits without POPCNT when MSVC builds it: the
+diff --git a/crates/horizon-android/Cargo.toml b/crates/horizon-android/Cargo.toml
+new file mode 100644
+index 0000000000..745df15f63
+--- /dev/null
++++ b/crates/horizon-android/Cargo.toml
+@@ -0,0 +1,18 @@
++[package]
++name = "horizon-android"
++version = "0.1.0"
++edition.workspace = true
++license.workspace = true
++rust-version.workspace = true
++description = "Android glue: the NativeActivity entry that starts the Horizon game"
++
++[lib]
++name = "horizon_android"
++crate-type = ["cdylib"]
++
++[dependencies]
++libc = "0.2"
++horizon-game = { path = "../horizon-game", default-features = false }
++horizon-guest-stack = { path = "../horizon-guest-stack" }
++horizon-client = { path = "../horizon-client", default-features = false }
++winit = { version = "0.30", default-features = false, features = ["android-native-activity", "rwh_06"] }
+diff --git a/crates/horizon-android/src/lib.rs b/crates/horizon-android/src/lib.rs
+new file mode 100644
+index 0000000000..b5d255c949
+--- /dev/null
++++ b/crates/horizon-android/src/lib.rs
+@@ -0,0 +1,83 @@
++//! NativeActivity entry. Android starts `android_main` on its own thread;
++//! it hands the app to winit's event loop (via `horizon_client::platform_loop`)
++//! and runs the normal game entry.
++//!
++//! Where things live on the phone:
++//! - game data and saves: the app's private files dir (`HORIZON_HOME`);
++//! - prepared resources: `/sdcard/Horizon/26.3` (see README);
++//! - extra launch arguments: first line of `/sdcard/Horizon/args.txt`, if any.
++
++#![cfg(target_os = "android")]
++
++use std::os::fd::AsRawFd;
++use winit::platform::android::activity::AndroidApp;
++
++const SHARED: &str = "/sdcard/Horizon";
++
++/// Android discards stdout and stderr, where the game reports why it stops. Send both to
++/// `log.txt` in the app's private dir: writes to shared storage go through a slow file layer and
++/// would stall the frame whenever the game logs. The launcher's Log page reads this file.
++fn redirect_output(files: &std::path::Path) {
++    let log = std::fs::File::create(files.join("log.txt"));
++    let Ok(log) = log else { return };
++    // SAFETY: both targets are the process's standard descriptors, and `log` is open.
++    unsafe {
++        libc::dup2(log.as_raw_fd(), libc::STDOUT_FILENO);
++        libc::dup2(log.as_raw_fd(), libc::STDERR_FILENO);
++    }
++}
++
++/// The game thread handles input and draws the frame: ask the scheduler for the priority Android's
++/// own UI thread has (nice -8). A refusal changes nothing.
++fn raise_priority() {
++    // SAFETY: `gettid` and `setpriority` take plain integers and only change this thread.
++    unsafe {
++        let tid = libc::gettid() as libc::id_t;
++        libc::setpriority(libc::PRIO_PROCESS, tid, -8);
++    }
++}
++
++#[unsafe(no_mangle)]
++fn android_main(app: AndroidApp) {
++    let files = app
++        .internal_data_path()
++        .unwrap_or_else(|| std::path::PathBuf::from("/data/local/tmp"));
++    let _ = std::fs::create_dir_all(&files);
++
++    // SAFETY: nothing else has started threads that read the environment yet.
++    unsafe {
++        std::env::set_var("HORIZON_HOME", &files);
++        std::env::set_var("HOME", &files);
++        std::env::set_var("XDG_DATA_HOME", &files);
++        std::env::set_var("XDG_CONFIG_HOME", &files);
++        std::env::set_var("RUST_BACKTRACE", "1");
++    }
++
++    redirect_output(&files);
++    raise_priority();
++
++    // The accent colour of the on-screen controls, picked in the launcher's layout editor.
++    if let Ok(text) = std::fs::read_to_string(files.join("touch_accent.txt")) {
++        let hex = text.trim().trim_start_matches('#').to_owned();
++        if hex.len() == 6 {
++            // SAFETY: as above.
++            unsafe { std::env::set_var("HORIZON_TOUCH_ACCENT", hex) };
++        }
++    }
++
++    let extra = std::fs::read_to_string(format!("{SHARED}/args.txt"))
++        .ok()
++        .and_then(|t| t.lines().next().map(str::to_owned))
++        .unwrap_or_default();
++    let args = format!(
++        "--resources {SHARED}/26.3 --game-dir {} {extra}",
++        files.join("game").display()
++    );
++    // SAFETY: as above.
++    unsafe { std::env::set_var("HORIZON_ARGS", args) };
++
++    horizon_client::platform_loop::set_android_app(app);
++    horizon_guest_stack::run_main(|| horizon_game::main());
++    // The game runs once per process (winit allows one event loop): end it with the game.
++    std::process::exit(0);
++}
+diff --git a/crates/horizon-client-render/src/touch.rs b/crates/horizon-client-render/src/touch.rs
+index 5b482b1d67..b0f197b176 100644
+--- a/crates/horizon-client-render/src/touch.rs
++++ b/crates/horizon-client-render/src/touch.rs
+@@ -67,6 +67,11 @@ enum Role {
+ /// [`Self::update`] and reads [`Self::poll_state`] once a tick.
+ #[derive(Default)]
+ pub struct TouchControls {
++    /// When each finger on the attack button landed: it holds the attack only after
++    /// [`Self::attack_hold`]; before that a tap attacks once.
++    attack_since: BTreeMap<u64, Instant>,
++    /// How long a finger stays on the attack button before it holds the attack down.
++    pub attack_hold: std::time::Duration,
+     pub settings: Settings,
+     /// The game needs the crosshair whatever the scheme.
+     pub force_crosshair: bool,
+@@ -414,6 +419,7 @@ impl TouchControls {
+     }
+ 
+     fn lift(&mut self, id: u64) {
++        self.attack_since.remove(&id);
+         let Some((
+             Role::Look {
+                 start,
+@@ -501,6 +507,9 @@ impl TouchControls {
+             },
+         };
+         self.fingers.insert(id, (role, point));
++        if matches!(role, Role::Button(Button::RightTrigger)) {
++            self.attack_since.insert(id, Instant::now());
++        }
+         // Latch the press so a tap shorter than a tick still reaches the game.
+         match role {
+             Role::Button(Button::LeftTrigger) => self.pending.triggers[0] = 1.0,
+@@ -515,6 +524,7 @@ impl TouchControls {
+     pub fn clear(&mut self) {
+         self.inventory_shift = false;
+         self.clear_custom();
++        self.attack_since.clear();
+         self.fingers.clear();
+         self.last_sneak_tap = None;
+         self.sprint_latched = false;
+@@ -538,6 +548,25 @@ impl TouchControls {
+         self.pending_tap.take()
+     }
+ 
++    /// Lifts every finger `down` no longer reports, as if it had ended where it last was:
++    /// Android can lose a finger's "up" (a system gesture, the shade), and a button under it
++    /// would stay pressed for good.
++    pub fn release_lost(&mut self, down: impl Fn(u64) -> bool) {
++        let lost: Vec<(u64, [f32; 2])> = self
++            .fingers
++            .iter()
++            .map(|(id, (_, point))| (*id, *point))
++            .chain(self.custom_fingers.keys().map(|id| (*id, [0.5, 0.5])))
++            .filter(|(id, _)| !down(*id))
++            .collect();
++        for (id, point) in lost {
++            self.update(id, point, false, true);
++            // `update` leaves a finger that no role claimed.
++            self.fingers.remove(&id);
++            self.custom_fingers.remove(&id);
++        }
++    }
++
+     /// Key or action presses for the game's key bindings since the last call.
+     pub fn key_events(&mut self) -> Vec<(String, bool)> {
+         std::mem::take(&mut self.key_events)
+@@ -608,7 +637,7 @@ impl TouchControls {
+         if self.settings.sprint_toggle && self.settings.sprint_button && self.sprint_latched {
+             state.set(Button::LeftStick, true);
+         }
+-        for (role, point) in self.fingers.values() {
++        for (id, (role, point)) in &self.fingers {
+             match role {
+                 Role::Move(anchor) => {
+                     let radius = self.placement(Control::Move).size / 2.0;
+@@ -632,7 +661,17 @@ impl TouchControls {
+                     }
+                 }
+                 Role::Button(Button::LeftTrigger) | Role::Shield => state.triggers[0] = 1.0,
+-                Role::Button(Button::RightTrigger) => state.triggers[1] = 1.0,
++                Role::Button(Button::RightTrigger) => {
++                    // A tap attacks once (see `land`); only a finger that stays holds it.
++                    let ready = self.attack_hold.is_zero()
++                        || self
++                            .attack_since
++                            .get(id)
++                            .is_none_or(|since| since.elapsed() >= self.attack_hold);
++                    if ready {
++                        state.triggers[1] = 1.0;
++                    }
++                }
+                 Role::Button(b) => state.set(*b, true),
+                 Role::Look { .. } | Role::Ignore => {}
+             }
+diff --git a/crates/horizon-client-render/src/touch/custom.rs b/crates/horizon-client-render/src/touch/custom.rs
+index 370a33d409..c79fdeb66a 100644
+--- a/crates/horizon-client-render/src/touch/custom.rs
++++ b/crates/horizon-client-render/src/touch/custom.rs
+@@ -21,6 +21,9 @@ pub const UNASSIGNED: &str = "key.keyboard.unknown";
+ pub struct CustomButton {
+     /// `key.keyboard.*`, `action:` and a key mapping name, or [`UNASSIGNED`].
+     pub key: String,
++    /// Its text on the button; the key's name when empty.
++    #[serde(default)]
++    pub label: String,
+     /// Where it sits in each [`Mode`](super::Mode).
+     pub layouts: [Placement; 3],
+ }
+@@ -35,6 +38,7 @@ impl CustomButton {
+         );
+         Self {
+             key,
++            label: String::new(),
+             layouts: [place; 3],
+         }
+     }
+@@ -50,6 +54,9 @@ impl CustomButton {
+ 
+     /// What the button shows: the key's name or the action's translated name.
+     pub fn label(&self) -> String {
++        if !self.label.is_empty() {
++            return self.label.chars().take(8).collect();
++        }
+         if self.key == UNASSIGNED {
+             return crate::lang::get("horizon.touch.button");
+         }
+@@ -199,3 +206,5 @@ impl TouchControls {
+         }
+     }
+ }
++
++
+diff --git a/crates/horizon-client-render/src/touch/draw.rs b/crates/horizon-client-render/src/touch/draw.rs
+index e9d0dfdaaa..9c4e4d450f 100644
+--- a/crates/horizon-client-render/src/touch/draw.rs
++++ b/crates/horizon-client-render/src/touch/draw.rs
+@@ -37,7 +37,7 @@ impl TouchControls {
+                     .fingers
+                     .values()
+                     .any(|(_, point)| layout::contains(rect, *point));
+-            button(b, a, bounds, &self.label(control), pressed, color);
++            round_button(b, a, bounds, control, pressed, p.opacity);
+         }
+         self.draw_custom(b, a);
+         if let Some(point) = self.pointer() {
+@@ -133,11 +133,12 @@ impl TouchControls {
+         }
+         let middle = [x + size / 2.0, y + size / 2.0];
+         let [r, g, blue, opacity] = color.to_le_bytes();
+-        ring(b, a, middle, size / 2.0, color);
+-        disc(b, a, middle, size / 2.0, rgba(0, 0, 0, opacity / 3));
++        let _ = (r, g, blue);
++        disc(b, a, middle, size / 2.0, rgba(8, 8, 13, opacity / 2));
++        ring(b, a, middle, size / 2.0, accent(opacity));
+         let knob = knob(middle, state.left, size);
+-        disc(b, a, knob, size * 0.17, rgba(r, g, blue, opacity / 2));
+-        ring(b, a, knob, size * 0.17, color);
++        disc(b, a, knob, size * 0.2, accent(opacity));
++        ring(b, a, knob, size * 0.2, rgba(255, 255, 255, opacity));
+     }
+ }
+ 
+@@ -160,6 +161,89 @@ fn knob(middle: [f32; 2], left: [f32; 2], size: f32) -> [f32; 2] {
+     ]
+ }
+ 
++/// The accent of the touch controls: `HORIZON_TOUCH_ACCENT` (RRGGBB, set by the Android
++/// launcher from the layout editor), else blue.
++fn accent(alpha: u8) -> u32 {
++    static RGB: std::sync::OnceLock<[u8; 3]> = std::sync::OnceLock::new();
++    let [r, g, b] = *RGB.get_or_init(|| {
++        std::env::var("HORIZON_TOUCH_ACCENT")
++            .ok()
++            .and_then(|v| u32::from_str_radix(v.trim().trim_start_matches('#'), 16).ok())
++            .map_or([0x5B, 0x8C, 0xFF], |v| [(v >> 16) as u8, (v >> 8) as u8, v as u8])
++    });
++    rgba(r, g, b, alpha)
++}
++
++/// A dark disc with an accent rim and the control's icon; accent all over while held.
++fn round_button(
++    b: &mut HudBatch,
++    a: &HudAtlas,
++    bounds: [f32; 4],
++    control: Control,
++    pressed: bool,
++    opacity: f32,
++) {
++    let [x, y, size, _] = bounds;
++    let middle = [x + size / 2.0, y + size / 2.0];
++    let strength = alpha(opacity);
++    let fill = if pressed {
++        accent(strength)
++    } else {
++        rgba(8, 8, 13, (u16::from(strength) * 3 / 5) as u8)
++    };
++    disc(b, a, middle, size / 2.0, fill);
++    ring(b, a, middle, size / 2.0, accent(strength));
++    let white = rgba(255, 255, 255, strength.max(150));
++    // Icon points are in fractions of the button, from its middle, y down.
++    let at = |p: [f32; 2]| [middle[0] + p[0] * size, middle[1] + p[1] * size];
++    let mut quad = |p: [[f32; 2]; 4]| b.fill_quad(a, p.map(at), white);
++    let rect = |l: f32, t: f32, r: f32, d: f32| [[l, t], [r, t], [r, d], [l, d]];
++    // A chevron pointing up (`dir` 1) or down (-1), its tip at `tip`.
++    let chevron = |tip: f32, dir: f32| {
++        [
++            [[0.0, tip], [-0.22, tip + 0.19 * dir], [-0.22, tip + 0.28 * dir], [0.0, tip + 0.09 * dir]],
++            [[0.0, tip], [0.0, tip + 0.09 * dir], [0.22, tip + 0.28 * dir], [0.22, tip + 0.19 * dir]],
++        ]
++    };
++    match control {
++        Control::Jump => chevron(-0.16, 1.0).into_iter().for_each(&mut quad),
++        Control::Sneak => chevron(0.16, -1.0).into_iter().for_each(&mut quad),
++        Control::Sprint => {
++            for tip in [-0.23, -0.02] {
++                chevron(tip, 1.0).into_iter().for_each(&mut quad);
++            }
++        }
++        // A sword: blade, guard and grip.
++        Control::Attack => {
++            quad([[0.19, -0.25], [0.25, -0.19], [-0.06, 0.12], [-0.12, 0.06]]);
++            quad([[-0.18, 0.02], [-0.02, 0.18], [-0.07, 0.23], [-0.23, 0.07]]);
++            quad([[-0.14, 0.09], [-0.09, 0.14], [-0.19, 0.24], [-0.24, 0.19]]);
++        }
++        // A block being set down.
++        Control::Use => {
++            quad(rect(-0.17, -0.17, 0.17, -0.11));
++            quad(rect(-0.17, 0.11, 0.17, 0.17));
++            quad(rect(-0.17, -0.11, -0.11, 0.11));
++            quad(rect(0.11, -0.11, 0.17, 0.11));
++            quad(rect(-0.05, -0.05, 0.05, 0.05));
++        }
++        Control::Inventory => {
++            for dx in [-0.17, 0.0, 0.17] {
++                for dy in [-0.09, 0.09] {
++                    quad(rect(dx - 0.055, dy - 0.055, dx + 0.055, dy + 0.055));
++                }
++            }
++        }
++        Control::Pause => {
++            quad(rect(-0.15, -0.2, -0.05, 0.2));
++            quad(rect(0.05, -0.2, 0.15, 0.2));
++        }
++        _ => {
++            quad(rect(-0.08, -0.08, 0.08, 0.08));
++        }
++    }
++}
++
+ /// A placement's square in GUI pixels, `[x, y, size, size]`.
+ pub(super) fn square(b: &HudBatch, center: [f32; 2], size: f32) -> [f32; 4] {
+     let size = size * b.height;
+@@ -187,32 +271,15 @@ pub(super) fn button(
+ ) {
+     let [x, y, w, h] = bounds;
+     let [r, g, blue, opacity] = color.to_le_bytes();
+-    if a.sprites.contains_key(BUTTON) {
+-        let sprite = if pressed && a.sprites.contains_key(BUTTON_HELD) {
+-            BUTTON_HELD
+-        } else {
+-            BUTTON
+-        };
+-        crate::ui::nine_slice(b, a, sprite, x, y, w, h, color);
++    // The player's own buttons: the same disc as the built-in ones, with a label.
++    let middle = [x + w / 2.0, y + h / 2.0];
++    let fill = if pressed {
++        accent(opacity)
+     } else {
+-        let fill = if pressed { 150 } else { 90 };
+-        b.fill(
+-            a,
+-            x,
+-            y,
+-            w,
+-            h,
+-            rgba(0, 0, 0, (u16::from(opacity) * fill / 255) as u8),
+-        );
+-        for edge in [
+-            [x, y, w, 1.0],
+-            [x, y + h - 1.0, w, 1.0],
+-            [x, y, 1.0, h],
+-            [x + w - 1.0, y, 1.0, h],
+-        ] {
+-            b.fill(a, edge[0], edge[1], edge[2], edge[3], color);
+-        }
+-    }
++        rgba(8, 8, 13, (u16::from(opacity) * 3 / 5) as u8)
++    };
++    disc(b, a, middle, w.min(h) / 2.0, fill);
++    ring(b, a, middle, w.min(h) / 2.0, accent(opacity));
+     if label.is_empty() {
+         return;
+     }
+@@ -406,60 +473,6 @@ mod tests {
+         b
+     }
+ 
+-    #[test]
+-    fn a_held_button_uses_the_packs_highlighted_sprite() {
+-        let mut a = atlas();
+-        let rect = |u0: f32| crate::hud::Rect {
+-            u0,
+-            v0: 0.0,
+-            u1: u0 + 0.1,
+-            v1: 0.1,
+-            w: 200,
+-            h: 20,
+-        };
+-        a.sprites.insert(BUTTON.to_owned(), rect(0.2));
+-        a.sprites.insert(BUTTON_HELD.to_owned(), rect(0.5));
+-        let uses = |b: &HudBatch, u0: f32| {
+-            b.vertices
+-                .iter()
+-                .any(|v| (u0..=u0 + 0.1).contains(&v.uv[0]) && v.uv[1] <= 0.1)
+-        };
+-        let idle = one(&a, [0.0, 0.0, 60.0, 20.0], "", false);
+-        assert!(uses(&idle, 0.2) && !uses(&idle, 0.5));
+-        let held = one(&a, [0.0, 0.0, 60.0, 20.0], "", true);
+-        assert!(uses(&held, 0.5) && !uses(&held, 0.2));
+-        assert!(
+-            held.vertices
+-                .iter()
+-                .all(|v| v.color == rgba(255, 255, 255, 128))
+-        );
+-    }
+-
+-    #[test]
+-    fn without_the_sprite_a_plain_frame_darkens_while_held() {
+-        let a = atlas();
+-        assert!(!a.sprites.contains_key(BUTTON));
+-        let colours = |pressed| {
+-            let b = one(&a, [10.0, 10.0, 60.0, 20.0], "", pressed);
+-            b.vertices.iter().map(|v| v.color).collect::<Vec<_>>()
+-        };
+-        let (idle, held) = (colours(false), colours(true));
+-        let mut fill = HudBatch::new(
+-            [1920, 1080],
+-            crate::hud::GuiScale {
+-                requested: 0,
+-                unicode: false,
+-            },
+-        );
+-        fill.fill(&a, 0.0, 0.0, 1.0, 1.0, 0);
+-        let quad = fill.vertices.len();
+-        // The backdrop, then the four one-pixel edges in the button's colour.
+-        assert_eq!(idle.len(), 5 * quad);
+-        assert!(idle[..quad].iter().all(|&c| c == rgba(0, 0, 0, 45)));
+-        assert!(held[..quad].iter().all(|&c| c == rgba(0, 0, 0, 75)));
+-        assert!(idle[quad..].iter().all(|&c| c == rgba(255, 255, 255, 128)));
+-    }
+-
+     #[test]
+     fn a_long_label_shrinks_to_fit_and_a_short_one_keeps_its_size() {
+         let a = atlas();
+diff --git a/crates/horizon-client-render/src/touch/tests/custom.rs b/crates/horizon-client-render/src/touch/tests/custom.rs
+index 50728c998c..8c2569f806 100644
+--- a/crates/horizon-client-render/src/touch/tests/custom.rs
++++ b/crates/horizon-client-render/src/touch/tests/custom.rs
+@@ -185,3 +185,57 @@ fn custom_buttons_are_drawn() {
+     t.settings.custom_buttons[0].layouts[0].opacity = 0.0;
+     assert_eq!(count(&t), without);
+ }
++
++#[test]
++fn a_lost_finger_up_still_releases_the_key() {
++    let mut t = with_button("key.keyboard.z");
++    let [x, y] = t.settings.custom_buttons[0].layouts[0].center;
++    t.update(7, [x, y], true, false);
++    assert_eq!(t.key_events(), [("key.keyboard.z".into(), true)]);
++    t.release_lost(|id| id == 7);
++    assert!(t.key_events().is_empty());
++    t.release_lost(|_| false);
++    assert_eq!(t.key_events(), [("key.keyboard.z".into(), false)]);
++    assert_eq!(t.held_custom_tokens().count(), 0);
++}
++
++#[test]
++fn the_launchers_file_gives_working_buttons() {
++    let at = |x: f32, y: f32| serde_json::json!({"center":[x,y],"size":0.105,"opacity":0.65});
++    let row: Vec<_> = (0..14).map(|_| at(0.5, 0.5)).collect();
++    let json = serde_json::json!({
++        "button_visibility": [0,0,0,0,0,0,0,0,0,0,0,0,0,0],
++        "layouts": [row.clone(), row.clone(), row],
++        "custom_buttons": [{"key":"key.keyboard.space","label":"Jump","layouts":[at(0.3,0.25),at(0.3,0.25),at(0.3,0.25)]},
++                           {"key":"action:key.attack","label":"Hit","layouts":[at(0.4,0.25),at(0.4,0.25),at(0.4,0.25)]}]
++    });
++    let path = std::env::temp_dir().join("touch_test.json");
++    std::fs::write(&path, json.to_string()).unwrap();
++    let mut t = TouchControls::default();
++    t.force_crosshair = true;
++    t.settings = super::layout::Settings::load(&path);
++    assert_eq!(t.settings.custom_buttons.len(), 2);
++    t.viewport(2400, 1080);
++    let d = t.update(3, [0.3, 0.25], true, false);
++    assert_eq!(d, [0.0; 2]);
++    assert_eq!(t.key_events(), [("key.keyboard.space".into(), true)]);
++    assert_eq!(t.held_custom_tokens().collect::<Vec<_>>(), ["key.keyboard.space"]);
++    t.update(3, [0.3, 0.25], false, true);
++    assert_eq!(t.held_custom_tokens().count(), 0);
++}
++
++#[test]
++fn the_attack_button_attacks_once_and_holds_only_after_the_delay() {
++    let mut t = TouchControls::default();
++    t.viewport(1920, 1080);
++    t.attack_hold = std::time::Duration::from_millis(40);
++    let [x, y] = t.settings.layouts[0][Control::Attack as usize].center;
++    t.update(1, [x, y], true, false);
++    // The landing is one pulse; the finger does not hold yet.
++    assert_eq!(t.poll_state().triggers[1], 1.0);
++    assert_eq!(t.state().triggers[1], 0.0);
++    std::thread::sleep(std::time::Duration::from_millis(60));
++    assert_eq!(t.state().triggers[1], 1.0);
++    t.update(1, [x, y], false, true);
++    assert_eq!(t.state().triggers[1], 0.0);
++}
+diff --git a/crates/horizon-client/src/entry.rs b/crates/horizon-client/src/entry.rs
+index ba0f77fffd..3318cd0c5b 100644
+--- a/crates/horizon-client/src/entry.rs
++++ b/crates/horizon-client/src/entry.rs
+@@ -27,7 +27,7 @@ pub fn prepare() -> Startup {
+     game::exit_if_supervisor_is_gone();
+     let result: crate::Result<_> = (|| {
+         let mut command = std::process::Command::new(std::env::current_exe()?);
+-        command.args(std::env::args_os().skip(1));
++        command.args(crate::platform_loop::launch_args());
+         let launch = LaunchArguments::for_command(&command)?;
+         let options = game::Options::validate(launch.clone())?;
+         Ok((launch, options))
+diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.rs
+index bdaad2b8fc..4d91f20da7 100644
+--- a/crates/horizon-client/src/game.rs
++++ b/crates/horizon-client/src/game.rs
+@@ -177,7 +177,7 @@ use winit::{
+     application::ApplicationHandler,
+     error::EventLoopError,
+     event::{DeviceEvent, DeviceId, ElementState, MouseButton, MouseScrollDelta, WindowEvent},
+-    event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
++    event_loop::{ActiveEventLoop, ControlFlow},
+     keyboard::{KeyCode, PhysicalKey},
+     window::{CursorGrabMode, Window, WindowId},
+ };
+diff --git a/crates/horizon-client/src/game/interface/pad/mod.rs b/crates/horizon-client/src/game/interface/pad/mod.rs
+index d4efe1483c..7ca14e1d89 100644
+--- a/crates/horizon-client/src/game/interface/pad/mod.rs
++++ b/crates/horizon-client/src/game/interface/pad/mod.rs
+@@ -62,6 +62,14 @@ fn style_named(name: &str) -> Result<GlyphStyle> {
+ /// The controllers and the state the game last acted on.
+ #[derive(Default)]
+ pub(super) struct Pads {
++    /// The on-screen controls (Android).
++    pub(super) touch: TouchPad,
++    /// An Android gamepad's held buttons.
++    pub(super) keys: PadState,
++    /// The tokens of the player's touch buttons the game holds down, with the tick each began.
++    /// The device of the last finger, for the keyboard events the on-screen buttons send.
++    pub(super) touch_device: Option<winit::event::DeviceId>,
++    pub(super) custom_down: std::collections::BTreeMap<String, u64>,
+     /// Splitscreen: this player's pad, read by `PadRouter` for every game, instead of the pads.
+     pub(super) feed: Option<PadState>,
+     /// The pad behind `feed`.
+@@ -158,6 +166,26 @@ struct StickSample {
+     stock: bool,
+ }
+ 
++/// `TouchControls` as this port sets them up.
++pub(super) struct TouchPad(pub(super) horizon_client_render::touch::TouchControls);
++impl Default for TouchPad {
++    fn default() -> Self {
++        Self(super::touch_input::controls())
++    }
++}
++impl std::ops::Deref for TouchPad {
++    type Target = horizon_client_render::touch::TouchControls;
++    fn deref(&self) -> &Self::Target {
++        &self.0
++    }
++}
++impl std::ops::DerefMut for TouchPad {
++    fn deref_mut(&mut self) -> &mut Self::Target {
++        &mut self.0
++    }
++}
++
++
+ #[derive(Clone, Copy, PartialEq, Eq)]
+ struct Context {
+     screen: u64,
+@@ -422,7 +450,10 @@ impl Game<'_> {
+         // A registered input source drives in the pad modules' place: they read no pad and act on
+         // nothing, as when controllers are off, so a pad's events can't disagree with what the
+         // source answers.
+-        if !self.settings.controller.enabled || self.input_source.is_some() {
++        self.touch_idle(event_loop);
++        if self.pad_path_off()
++            || self.input_source.is_some()
++        {
+             self.pad_output_off();
+             self.pad_cancel_inputs(event_loop);
+             // The radial menu closed with the pad: its overlay fades out, as for a cancel.
+@@ -453,6 +484,7 @@ impl Game<'_> {
+         } else {
+             hardware
+         };
++        let hardware = hardware.merge(&self.android_pad_state());
+         // A person's pad, for `input-log` and the repro recording; the virtual
+         // pad is an agent's `pad` line and is recorded as that.
+         let hardware_edges = self.pad.hardware_edges(hardware);
+@@ -507,7 +539,7 @@ impl Game<'_> {
+             }
+         }
+         let edges = self.pad.edges.update(&state, threshold);
+-        if activity && self.pad_focused() {
++        if activity && self.pad_focused() && self.pad_counts_as_used() {
+             self.last_input = Instant::now();
+             self.pad.in_use = true;
+             self.pad.keyboard_took_over = false;
+@@ -563,6 +595,16 @@ impl Game<'_> {
+         self.pad_menu_frame(event_loop);
+     }
+ 
++    /// Android's back gesture, sent on as a controller button.
++    pub(in crate::game) fn touch_back(
++        &mut self,
++        event_loop: &dyn EventLoopCtl,
++        button: Button,
++        down: bool,
++    ) {
++        self.pad_edge(event_loop, button, down);
++    }
++
+     fn pad_edge(&mut self, event_loop: &dyn EventLoopCtl, button: Button, down: bool) {
+         let ticking = self.title.is_none() && self.screen == Screen::Playing && !self.pause;
+         if down {
+diff --git a/crates/horizon-client/src/game/interface/pad/radial_play.rs b/crates/horizon-client/src/game/interface/pad/radial_play.rs
+index 3d4e512637..22a81258b7 100644
+--- a/crates/horizon-client/src/game/interface/pad/radial_play.rs
++++ b/crates/horizon-client/src/game/interface/pad/radial_play.rs
+@@ -469,6 +469,7 @@ impl Game<'_> {
+     /// What the pad draws over the HUD, last: the radial menu, then the pad's cursor or focus
+     /// highlight and the on-screen keyboard over everything else (`draw_pad_cursor`).
+     pub(in crate::game) fn draw_pad_over_hud(&self, batch: &mut horizon_client::hud::HudBatch) {
++        self.draw_touch(batch);
+         self.draw_pad_radial(batch);
+         self.draw_pad_cursor(batch);
+     }
+diff --git a/crates/horizon-client/src/game/interface/play_input.rs b/crates/horizon-client/src/game/interface/play_input.rs
+index af9e1fa9b8..498349cff5 100644
+--- a/crates/horizon-client/src/game/interface/play_input.rs
++++ b/crates/horizon-client/src/game/interface/play_input.rs
+@@ -516,6 +516,9 @@ impl Game<'_> {
+         };
+         match source {
+             Source::Keyboard | Source::Agent | Source::Mod => self.input_holds(mapping),
++            // A phone's on-screen buttons and gamepad are the only source: a stale mouse or key
++            // record must never keep an attack held after its button was let go.
++            Source::Pad if cfg!(target_os = "android") => false,
+             Source::Pad => self.physical_input_holds(Err(button)),
+         }
+     }
+diff --git a/crates/horizon-client/src/game/interface/touch_input.rs b/crates/horizon-client/src/game/interface/touch_input.rs
+new file mode 100644
+index 0000000000..5cc06e8ed8
+--- /dev/null
++++ b/crates/horizon-client/src/game/interface/touch_input.rs
+@@ -0,0 +1,409 @@
++//! On-screen controls on Android: fingers drive `TouchControls`, whose state joins the
++//! controller path. Attack and use act on the crosshair.
++use super::*;
++use horizon_client_render::gamepad::{Button, PadState};
++use winit::keyboard::{KeyCode, NativeKeyCode, PhysicalKey};
++use horizon_client_render::touch::{self, Control, TouchControls, layout};
++use winit::event::{Touch, TouchPhase};
++use std::sync::atomic::{AtomicBool, Ordering};
++
++/// A real gamepad was used (a stick moved, a button pressed) and no finger touched since.
++static REAL_PAD: AtomicBool = AtomicBool::new(false);
++
++/// `Entity.turn` units (0.15 degrees each) for a swipe across the screen's whole width.
++const SWIPE_TURN: f64 = 1700.0;
++
++/// The layout the launcher's editor wrote, without the buttons this port does not wire up.
++pub(in crate::game) fn controls() -> TouchControls {
++    let mut touch = TouchControls::default();
++    touch.force_crosshair = true;
++    if let Some(home) = std::env::var_os("HORIZON_HOME") {
++        let path = std::path::Path::new(&home).join("touch.json");
++        match std::fs::read(&path).map(|bytes| serde_json::from_slice::<layout::Settings>(&bytes)) {
++            Ok(Ok(_)) => {}
++            Ok(Err(error)) => eprintln!("[touch] touch.json is not usable, defaults are used: {error}"),
++            Err(error) => eprintln!("[touch] no touch.json ({error}), defaults are used"),
++        }
++        touch.settings = layout::Settings::load(&path);
++        // How long a finger stays on the attack button before it holds the attack (launcher).
++        let hold = std::fs::read_to_string(std::path::Path::new(&home).join("touch_hold_ms.txt"))
++            .ok()
++            .and_then(|text| text.trim().parse::<u64>().ok())
++            .map_or(120, |ms| ms.min(1000));
++        touch.attack_hold = std::time::Duration::from_millis(hold);
++        eprintln!("[touch] {} own buttons", touch.settings.custom_buttons.len());
++    }
++    for control in [
++        Control::Chat,
++        Control::Settings,
++        Control::Debug,
++        Control::Perspective,
++        Control::Offhand,
++        // Would appear by itself once "use" is hidden.
++        Control::Shield,
++    ] {
++        touch.settings.button_visibility[control as usize] = layout::HIDDEN;
++    }
++    touch
++}
++
++/// Whether a gamepad is connected: the launcher's game screen writes `gamepad.txt` (1 or 0)
++/// when one comes or goes. Read at most once a second.
++fn controller_connected() -> bool {
++    use std::sync::Mutex;
++    static CACHE: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
++    let Ok(mut cache) = CACHE.lock() else {
++        return false;
++    };
++    if let Some((at, value)) = *cache
++        && at.elapsed() < Duration::from_millis(200)
++    {
++        return value;
++    }
++    let value = std::env::var_os("HORIZON_HOME")
++        .and_then(|home| std::fs::read_to_string(std::path::Path::new(&home).join("gamepad.txt")).ok())
++        .is_some_and(|text| text.trim() == "1");
++    *cache = Some((Instant::now(), value));
++    value
++}
++
++impl Game<'_> {
++    /// A finger touched the screen: the person is on the touchscreen, not a gamepad.
++    pub(in crate::game) fn finger_used(&self) {
++        REAL_PAD.store(false, Ordering::Relaxed);
++    }
++
++    /// Whether the controller path should run. On Android that is while fingers play with the
++    /// on-screen controls, or after a real gamepad was used; menus otherwise take taps as a
++    /// mouse, so buttons work and the game does not think a pad is always connected.
++    pub(in crate::game) fn android_pad_wanted(&self) -> bool {
++        if !cfg!(target_os = "android") {
++            return false;
++        }
++        #[cfg(target_os = "android")]
++        if winit::platform::android::JOYSTICK
++            .iter()
++            .any(|slot| f32::from_bits(slot.load(Ordering::Relaxed)).abs() > 0.12)
++        {
++            REAL_PAD.store(true, Ordering::Relaxed);
++        }
++        self.touch_playing() || REAL_PAD.load(Ordering::Relaxed) || controller_connected()
++    }
++
++    /// Whether a gamepad being used (not just connected) counts as the pad being in use: on
++    /// Android the touch controls feed the same path, and their hints would show otherwise.
++    pub(in crate::game) fn pad_counts_as_used(&self) -> bool {
++        !cfg!(target_os = "android") || REAL_PAD.load(Ordering::Relaxed)
++    }
++
++    /// The controller path is off: not on Android, controllers disabled; on Android, see above.
++    pub(in crate::game) fn pad_path_off(&self) -> bool {
++        if cfg!(target_os = "android") {
++            !self.android_pad_wanted()
++        } else {
++            !self.settings.controller.enabled
++        }
++    }
++
++    /// Whether fingers play the game now, not a menu.
++    pub(in crate::game) fn touch_playing(&self) -> bool {
++        cfg!(target_os = "android")
++            && self.title.is_none()
++            && self.screen == Screen::Playing
++            && !self.pause
++    }
++
++    fn touch_size(&self) -> Option<(u32, u32)> {
++        self.renderer
++            .as_ref()
++            .map(|r| (r.config.width.max(1), r.config.height.max(1)))
++    }
++
++    /// One finger event while playing: a hotbar slot, a control, or a camera drag.
++    pub(in crate::game) fn touch_play(&mut self, finger: &Touch) {
++        let Some((width, height)) = self.touch_size() else {
++            return;
++        };
++        // With a controller connected the on-screen controls are gone: fingers do nothing in play.
++        if controller_connected() {
++            self.pad.touch.clear();
++            return;
++        }
++        self.pad.touch.viewport(width, height);
++        self.pad.touch_device = Some(finger.device_id);
++        self.captured = true;
++        self.last_input = Instant::now();
++        let started = finger.phase == TouchPhase::Started;
++        let ended = matches!(finger.phase, TouchPhase::Ended | TouchPhase::Cancelled);
++        if started {
++            let size = [width, height];
++            let scale = HudBatch::new(size, self.settings.gui_scale_inputs()).scale;
++            let slot = touch::hotbar_slot(
++                width as f32 / scale,
++                height as f32 / scale,
++                [
++                    finger.location.x as f32 / scale,
++                    finger.location.y as f32 / scale,
++                ],
++            );
++            if let Some(slot) = slot {
++                self.selected = slot;
++                self.pad.touch.ignore(finger.id);
++                return;
++            }
++        }
++        let point = [
++            finger.location.x as f32 / width as f32,
++            finger.location.y as f32 / height as f32,
++        ];
++        let delta = self.pad.touch.update(finger.id, point, started, ended);
++        if delta != [0.0; 2] {
++            // Turned at once, like a controller's stick: the mouse path waits for a grabbed
++            // pointer, which Android does not have.
++            let aspect = f64::from(height) / f64::from(width);
++            self.look_turn(
++                f64::from(delta[0]) * SWIPE_TURN,
++                f64::from(delta[1]) * aspect * SWIPE_TURN,
++            );
++        }
++    }
++
++    /// Runs every poll, also when the controller path is off (a pause, a menu, chat): the
++    /// player's own buttons, and what is left of the fingers, are let go of when play stops.
++    pub(in crate::game) fn touch_idle(&mut self, event_loop: &dyn EventLoopCtl) {
++        if !self.touch_playing() {
++            self.pad.touch.clear();
++        }
++        if let Err(error) = self.touch_custom_keys(event_loop) {
++            log::warn!("Horizon: a touch button's key failed: {error:#}");
++        }
++    }
++
++    /// Keeps the keys the game holds equal to the player's own buttons that are held now,
++    /// whatever events came or went: a key is pressed while a finger is on its button and let
++    /// go when none is, but not before a game tick has seen it (a quick tap would otherwise
++    /// begin and end between two ticks and do nothing).
++    pub(in crate::game) fn touch_custom_keys(&mut self, event_loop: &dyn EventLoopCtl) -> Result<()> {
++        let edges = self.pad.touch.key_events();
++        let playing = self.touch_playing();
++        let mut wanted: std::collections::BTreeSet<String> = if playing {
++            self.pad.touch.held_custom_tokens().map(str::to_owned).collect()
++        } else {
++            Default::default()
++        };
++        // A tap shorter than a frame is over before this runs: its press is still queued.
++        if playing {
++            wanted.extend(edges.into_iter().filter(|(_, down)| *down).map(|(token, _)| token));
++        }
++        let ticks = self.ticks;
++        let release: Vec<String> = self
++            .pad
++            .custom_down
++            .iter()
++            .filter(|(token, since)| !wanted.contains(*token) && (!playing || ticks > **since))
++            .map(|(token, _)| token.clone())
++            .collect();
++        for token in release {
++            self.pad.custom_down.remove(&token);
++            self.touch_token(event_loop, &token, false)?;
++        }
++        for token in wanted {
++            if !self.pad.custom_down.contains_key(&token) {
++                self.pad.custom_down.insert(token.clone(), ticks);
++                self.touch_token(event_loop, &token, true)?;
++            }
++        }
++        Ok(())
++    }
++
++    /// One key or key mapping going down or up, as a keyboard or mouse would send it.
++    fn touch_token(&mut self, event_loop: &dyn EventLoopCtl, token: &str, down: bool) -> Result<()> {
++        use horizon_client::keybinds::{KeyBinds, key_code, mouse_button};
++        eprintln!("[touch] {} {token}", if down { "press" } else { "release" });
++        let token = match token.strip_prefix("action:") {
++            Some(mapping) => KeyBinds::default_of(mapping),
++            None => token,
++        };
++        if let Some(button) = mouse_button(token) {
++            let playing = self.title.is_none() && self.screen == Screen::Playing;
++            if playing
++                && matches!(button, MouseButton::Left | MouseButton::Right)
++                && (down || !self.mouse_mapping_held_elsewhere(button, Source::Pad))
++            {
++                self.extras_mouse(button, down);
++            }
++            if !down || playing {
++                self.mouse_mapping(button, down, Source::Pad)?;
++            }
++        } else if let Some(key) = key_code(token) {
++            self.touch_key(event_loop, token, key, down)?;
++        }
++        Ok(())
++    }
++
++    /// A key of the player's own button: sent as the window's keyboard event, so the game reads
++    /// it exactly as it would a keyboard's key (F3, T, the hotbar and the rest).
++    fn touch_key(
++        &mut self,
++        event_loop: &dyn EventLoopCtl,
++        token: &str,
++        key: KeyCode,
++        down: bool,
++    ) -> Result<()> {
++        use winit::keyboard::NamedKey;
++        let (Some(id), Some(device_id)) = (self.window.as_ref().map(|w| w.id()), self.pad.touch_device)
++        else {
++            return self.mapped_key(key, down, false, key, Source::Pad);
++        };
++        let name = token.strip_prefix("key.keyboard.").unwrap_or(token);
++        let (named, character): (Option<NamedKey>, Option<&str>) = match name {
++            "space" => (Some(NamedKey::Space), None),
++            "left.shift" | "right.shift" => (Some(NamedKey::Shift), None),
++            "left.control" | "right.control" => (Some(NamedKey::Control), None),
++            "left.alt" | "right.alt" => (Some(NamedKey::Alt), None),
++            "tab" => (Some(NamedKey::Tab), None),
++            "enter" => (Some(NamedKey::Enter), None),
++            "escape" => (Some(NamedKey::Escape), None),
++            "backspace" => (Some(NamedKey::Backspace), None),
++            "up" => (Some(NamedKey::ArrowUp), None),
++            "down" => (Some(NamedKey::ArrowDown), None),
++            "left" => (Some(NamedKey::ArrowLeft), None),
++            "right" => (Some(NamedKey::ArrowRight), None),
++            "f1" => (Some(NamedKey::F1), None),
++            "f2" => (Some(NamedKey::F2), None),
++            "f3" => (Some(NamedKey::F3), None),
++            "f4" => (Some(NamedKey::F4), None),
++            "f5" => (Some(NamedKey::F5), None),
++            "f6" => (Some(NamedKey::F6), None),
++            "f7" => (Some(NamedKey::F7), None),
++            "f8" => (Some(NamedKey::F8), None),
++            "f9" => (Some(NamedKey::F9), None),
++            "f10" => (Some(NamedKey::F10), None),
++            "f11" => (Some(NamedKey::F11), None),
++            "f12" => (Some(NamedKey::F12), None),
++            other if other.len() == 1 => (None, Some(other)),
++            _ => (None, None),
++        };
++        let event = winit::event::WindowEvent::KeyboardInput {
++            device_id,
++            event: touch_key_event(PhysicalKey::Code(key), named, character, down),
++            is_synthetic: false,
++        };
++        self.touch_key_event(event_loop, id, event);
++        Ok(())
++    }
++
++    /// The controller state the fingers hold this poll; lets go of everything outside play.
++    pub(in crate::game) fn touch_state(&mut self) -> PadState {
++        if !self.touch_playing() {
++            self.pad.touch.clear();
++            return PadState::default();
++        }
++        #[cfg(target_os = "android")]
++        {
++            use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
++            // Only a finger that was seen down and is not any more is a lost one: if the window
++            // library never reports fingers, none is taken for lost.
++            static SEEN: AtomicU64 = AtomicU64::new(0);
++            let down = winit::platform::android::ACTIVE_POINTERS.load(Relaxed);
++            let seen = SEEN.fetch_or(down, Relaxed) | down;
++            self.pad
++                .touch
++                .release_lost(|id| id >= 64 || (down >> id) & 1 == 1 || (seen >> id) & 1 == 0);
++        }
++        let mut state = self.pad.touch.poll_state();
++        // A short tap places or uses once; a held finger mines (see `poll_state`).
++        if self.pad.touch.take_tap().is_some() {
++            state.triggers[0] = 1.0;
++        }
++        state
++    }
++
++    /// A gamepad's button, which Android sends as a key winit has no name for (the d-pad
++    /// arrives as the arrow keys). `false` for any other key.
++    pub(in crate::game) fn gamepad_key(&mut self, key: PhysicalKey, down: bool) -> bool {
++        let button = match key {
++            PhysicalKey::Unidentified(NativeKeyCode::Android(code)) => match code {
++                96 => Button::South,
++                97 => Button::East,
++                99 => Button::West,
++                100 => Button::North,
++                102 => Button::LeftBumper,
++                103 => Button::RightBumper,
++                104 => Button::LeftTrigger,
++                105 => Button::RightTrigger,
++                106 => Button::LeftStick,
++                107 => Button::RightStick,
++                108 => Button::Start,
++                109 => Button::Select,
++                _ => return false,
++            },
++            PhysicalKey::Code(KeyCode::ArrowUp) => Button::DPadUp,
++            PhysicalKey::Code(KeyCode::ArrowDown) => Button::DPadDown,
++            PhysicalKey::Code(KeyCode::ArrowLeft) => Button::DPadLeft,
++            PhysicalKey::Code(KeyCode::ArrowRight) => Button::DPadRight,
++            _ => return false,
++        };
++        if matches!(key, PhysicalKey::Unidentified(_)) {
++            REAL_PAD.store(true, Ordering::Relaxed);
++        }
++        self.pad.keys.set(button, down);
++        true
++    }
++
++    /// The fingers and the gamepad together.
++    pub(in crate::game) fn android_pad_state(&mut self) -> PadState {
++        let mut state = self.touch_state().merge(&self.pad.keys);
++        #[cfg(target_os = "android")]
++        {
++            let [x, y, z, rz, left, right, hat_x, hat_y] =
++                std::array::from_fn(|i| {
++                    f32::from_bits(
++                        winit::platform::android::JOYSTICK[i]
++                            .load(std::sync::atomic::Ordering::Relaxed),
++                    )
++                });
++            // Android's sticks are positive downwards, the game's upwards.
++            let mut stick = PadState {
++                left: [x, -y],
++                right: [z, -rz],
++                triggers: [left, right],
++                ..PadState::default()
++            };
++            stick.set(Button::DPadLeft, hat_x < -0.5);
++            stick.set(Button::DPadRight, hat_x > 0.5);
++            stick.set(Button::DPadUp, hat_y < -0.5);
++            stick.set(Button::DPadDown, hat_y > 0.5);
++            state = state.merge(&stick);
++        }
++        state
++    }
++
++    pub(in crate::game) fn draw_touch(&self, batch: &mut HudBatch) {
++        if self.touch_playing() && !controller_connected() {
++            self.pad.touch.draw(batch, &self.gui.atlas);
++        }
++    }
++}
++
++/// The keyboard event of one on-screen key press or release.
++#[cfg(target_os = "android")]
++fn touch_key_event(
++    physical: PhysicalKey,
++    named: Option<winit::keyboard::NamedKey>,
++    character: Option<&str>,
++    down: bool,
++) -> winit::event::KeyEvent {
++    winit::platform::android::key_event(physical, named, character, down)
++}
++
++/// Off Android no touch button exists; the event only has to be built to compile.
++#[cfg(not(target_os = "android"))]
++fn touch_key_event(
++    _: PhysicalKey,
++    _: Option<winit::keyboard::NamedKey>,
++    _: Option<&str>,
++    _: bool,
++) -> winit::event::KeyEvent {
++    unreachable!("on-screen buttons exist on Android only")
++}
+diff --git a/crates/horizon-client/src/game/runtime/loading_screen.rs b/crates/horizon-client/src/game/runtime/loading_screen.rs
+index 81d368e53d..f301f813aa 100644
+--- a/crates/horizon-client/src/game/runtime/loading_screen.rs
++++ b/crates/horizon-client/src/game/runtime/loading_screen.rs
+@@ -36,7 +36,7 @@ pub(super) fn run_event_loop(mut game: Game<'_>) -> Result<()> {
+         return result;
+     }
+     let mut app = app_hook::app_for(game);
+-    let result = EventLoop::new()?.run_app(&mut app);
++    let result = crate::platform_loop::new_event_loop()?.run_app(&mut app);
+     game = app.into_game();
+     narrator::stop();
+     leave_fullscreen_after(&result, &mut game.settings);
+diff --git a/crates/horizon-client/src/game/runtime/no_resources.rs b/crates/horizon-client/src/game/runtime/no_resources.rs
+index dfb8aa90ae..b47c3cf7ee 100644
+--- a/crates/horizon-client/src/game/runtime/no_resources.rs
++++ b/crates/horizon-client/src/game/runtime/no_resources.rs
+@@ -42,7 +42,7 @@ pub(super) fn show(looked_in: &std::path::Path, settings: &Settings) -> Result<(
+         error: None,
+     };
+ 
+-    EventLoop::new()?.run_app(&mut app)?;
++    crate::platform_loop::new_event_loop()?.run_app(&mut app)?;
+     app.error.map_or(Ok(()), Err)
+ }
+ 
+diff --git a/crates/horizon-client/src/game/runtime/resource_loader.rs b/crates/horizon-client/src/game/runtime/resource_loader.rs
+index 1e1d9d0238..f36be02536 100644
+--- a/crates/horizon-client/src/game/runtime/resource_loader.rs
++++ b/crates/horizon-client/src/game/runtime/resource_loader.rs
+@@ -307,7 +307,7 @@ pub(super) fn run_loading(
+         error: None,
+     };
+     let mut app = App::Loading(Box::new(loading));
+-    let result = EventLoop::new()?.run_app(&mut app);
++    let result = crate::platform_loop::new_event_loop()?.run_app(&mut app);
+     narrator::stop();
+     match &mut app {
+         // Ready: splitscreen around P1's game.
+diff --git a/crates/horizon-client/src/game/runtime/window_handler.rs b/crates/horizon-client/src/game/runtime/window_handler.rs
+index e230325f5b..f253583f45 100644
+--- a/crates/horizon-client/src/game/runtime/window_handler.rs
++++ b/crates/horizon-client/src/game/runtime/window_handler.rs
+@@ -269,6 +269,16 @@ impl Game<'_> {
+         self.forget_stale_native_title_request();
+     }
+ 
++    /// A key the on-screen buttons press, handled as a keyboard's would be.
++    pub(in crate::game) fn touch_key_event(
++        &mut self,
++        event_loop: &dyn EventLoopCtl,
++        id: WindowId,
++        event: WindowEvent,
++    ) {
++        self.handle_window_event(event_loop, id, event, input_trace::InputOrigin::User);
++    }
++
+     pub(super) fn handle_window_event_as(
+         &mut self,
+         event_loop: &dyn EventLoopCtl,
+@@ -581,6 +591,14 @@ impl Game<'_> {
+ impl ApplicationHandler for Game<'_> {
+     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+         if self.window.is_some() {
++            // Android: back from the background the old surface is dead, so attach the new one now
++            // rather than after a lost frame.
++            #[cfg(target_os = "android")]
++            if let Some(renderer) = &mut self.renderer
++                && let Err(e) = renderer.recreate_surface()
++            {
++                log::warn!("Horizon: the new window surface did not attach: {e}");
++            }
+             return;
+         }
+         debug_keys::warm_debug_cpu();
+@@ -642,6 +660,42 @@ impl ApplicationHandler for Game<'_> {
+         self.previous = Instant::now();
+     }
+     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
++        // Phase-1 touch input: a single finger acts as the mouse (menus, taps).
++        // Full on-screen controls come from `horizon_client_render::touch`.
++        if let WindowEvent::Touch(touch) = &event {
++            self.finger_used();
++            if self.touch_playing() {
++                self.touch_play(touch);
++                return;
++            }
++            for event in crate::platform_loop::touch_as_mouse(touch) {
++                self.window_event(event_loop, id, event);
++            }
++            return;
++        }
++        if cfg!(target_os = "android")
++            && let WindowEvent::KeyboardInput { event, .. } = &event
++            && matches!(
++                event.logical_key,
++                winit::keyboard::Key::Named(
++                    winit::keyboard::NamedKey::BrowserBack | winit::keyboard::NamedKey::GoBack
++                )
++            )
++        {
++            let button = if self.touch_playing() {
++                horizon_client::gamepad::Button::Start
++            } else {
++                horizon_client::gamepad::Button::East
++            };
++            self.touch_back(event_loop, button, event.state.is_pressed());
++            return;
++        }
++        if cfg!(target_os = "android")
++            && let WindowEvent::KeyboardInput { event, .. } = &event
++            && self.gamepad_key(event.physical_key, event.state.is_pressed())
++        {
++            return;
++        }
+         let key = if self.window.as_ref().is_some_and(|w| w.id() == id)
+             && !self.scripted_run()
+             && !self.unclaimed_window
+diff --git a/crates/horizon-client/src/lib.rs b/crates/horizon-client/src/lib.rs
+index 34a4578059..2bf4628ba7 100644
+--- a/crates/horizon-client/src/lib.rs
++++ b/crates/horizon-client/src/lib.rs
+@@ -7,6 +7,7 @@ pub use horizon_client_lib::carrier_store;
+ pub use horizon_client_lib::*;
+ #[doc(hidden)]
+ pub mod entry;
++pub mod platform_loop;
+ 
+ // The game's allocator lives in the library, not the executable: the prebuilt game (arismoko/horizon#589) is this crate as a
+ // dylib, and the allocator must be the one its code and the mods' executable share. The Windows and macOS archives
+diff --git a/crates/horizon-client/src/platform_loop.rs b/crates/horizon-client/src/platform_loop.rs
+new file mode 100644
+index 0000000000..a805cff0af
+--- /dev/null
++++ b/crates/horizon-client/src/platform_loop.rs
+@@ -0,0 +1,80 @@
++//! Event-loop creation shared by every window of the client.
++//!
++//! On Android winit needs the `AndroidApp` handed to `android_main`; on other
++//! platforms this is `EventLoop::new()`.
++
++use winit::event_loop::EventLoop;
++
++#[cfg(target_os = "android")]
++static ANDROID_APP: std::sync::OnceLock<winit::platform::android::activity::AndroidApp> =
++    std::sync::OnceLock::new();
++
++/// Called once by the Android glue crate before the game starts.
++#[cfg(target_os = "android")]
++pub fn set_android_app(app: winit::platform::android::activity::AndroidApp) {
++    let _ = ANDROID_APP.set(app);
++}
++
++/// Command-line arguments: the process arguments, or on Android (where an
++/// activity has none) the space-separated `HORIZON_ARGS` environment variable.
++pub fn launch_args() -> Vec<std::ffi::OsString> {
++    #[cfg(target_os = "android")]
++    {
++        std::env::var("HORIZON_ARGS")
++            .map(|v| v.split_whitespace().map(Into::into).collect())
++            .unwrap_or_default()
++    }
++    #[cfg(not(target_os = "android"))]
++    {
++        std::env::args_os().skip(1).collect()
++    }
++}
++
++pub fn new_event_loop() -> Result<EventLoop<()>, winit::error::EventLoopError> {
++    #[cfg(target_os = "android")]
++    {
++        use winit::platform::android::EventLoopBuilderExtAndroid;
++        let mut builder = EventLoop::builder();
++        if let Some(app) = ANDROID_APP.get() {
++            builder.with_android_app(app.clone());
++        }
++        builder.build()
++    }
++    #[cfg(not(target_os = "android"))]
++    {
++        EventLoop::new()
++    }
++}
++
++/// A finger as the left mouse button: moves the cursor there, then presses
++/// or releases. Only the first finger counts, so a second one can't cancel
++/// the first one's drag.
++pub fn touch_as_mouse(touch: &winit::event::Touch) -> Vec<winit::event::WindowEvent> {
++    use winit::event::{ElementState, MouseButton, TouchPhase, WindowEvent};
++    use std::sync::atomic::{AtomicU64, Ordering};
++    // 0 = no finger down; otherwise finger id + 1.
++    static ACTIVE: AtomicU64 = AtomicU64::new(0);
++    let mine = touch.id + 1;
++    let active = ACTIVE.load(Ordering::Relaxed);
++    let moved = WindowEvent::CursorMoved {
++        device_id: touch.device_id,
++        position: touch.location,
++    };
++    let button = |state| WindowEvent::MouseInput {
++        device_id: touch.device_id,
++        state,
++        button: MouseButton::Left,
++    };
++    match touch.phase {
++        TouchPhase::Started if active == 0 => {
++            ACTIVE.store(mine, Ordering::Relaxed);
++            vec![moved, button(ElementState::Pressed)]
++        }
++        TouchPhase::Moved if active == mine => vec![moved],
++        TouchPhase::Ended | TouchPhase::Cancelled if active == mine => {
++            ACTIVE.store(0, Ordering::Relaxed);
++            vec![moved, button(ElementState::Released)]
++        }
++        _ => Vec::new(),
++    }
++}
+diff --git a/crates/horizon-guest-stack/Cargo.toml b/crates/horizon-guest-stack/Cargo.toml
+index 5ab0f447b4..6ba08d94ec 100644
+--- a/crates/horizon-guest-stack/Cargo.toml
++++ b/crates/horizon-guest-stack/Cargo.toml
+@@ -9,5 +9,8 @@ description = "Guest stack reservations and executable startup without allocator
+ [target.'cfg(unix)'.dependencies]
+ libc = "0.2"
+ 
++[target.'cfg(target_os = "android")'.dependencies]
++stacker = "0.1"
++
+ [lints]
+ workspace = true
+diff --git a/crates/horizon-guest-stack/src/lib.rs b/crates/horizon-guest-stack/src/lib.rs
+index f6d7579eac..5972aedc4e 100644
+--- a/crates/horizon-guest-stack/src/lib.rs
++++ b/crates/horizon-guest-stack/src/lib.rs
+@@ -62,8 +62,20 @@ pub fn run_main<R>(body: impl FnOnce() -> R) -> R {
+             });
+         }
+     }
+-    prepare_main();
+-    body()
++    // Android: `android_main` runs on a small thread made by the glue, and winit's looper belongs to
++    // that thread, so the game stays on it and runs on a new guest-sized stack.
++    #[cfg(target_os = "android")]
++    {
++        stacker::grow(REQUIRED + HOST_HEADROOM, move || {
++            prepare_main();
++            body()
++        })
++    }
++    #[cfg(not(target_os = "android"))]
++    {
++        prepare_main();
++        body()
++    }
+ }
+ 
+ thread_local! {
+@@ -454,7 +466,18 @@ fn inspect_current() -> Result<(), &'static str> {
+             return too_small(high - low, "GetCurrentThreadStackLimits");
+         }
+     }
+-    #[cfg(not(any(target_os = "linux", target_vendor = "apple", windows)))]
++    // `stacker` knows the bounds both of a spawned thread and of the stack `run_main` made.
++    #[cfg(target_os = "android")]
++    return match stacker::remaining_stack() {
++        Some(room) if room >= GUEST_STACK_BYTES => Ok(()),
++        _ => Err("GuestStackUnavailable: the calling thread's stack is too small"),
++    };
++    #[cfg(not(any(
++        target_os = "linux",
++        target_os = "android",
++        target_vendor = "apple",
++        windows
++    )))]
+     return Err("GuestStackUnavailable: stack inspection is unsupported on this platform");
+     #[cfg(any(target_os = "linux", target_vendor = "apple", windows))]
+     Ok(())

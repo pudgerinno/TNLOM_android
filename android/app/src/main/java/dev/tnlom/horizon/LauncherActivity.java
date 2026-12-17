@@ -78,8 +78,8 @@ public class LauncherActivity extends Activity {
     private static final int PICK_ZIP = 1;
     private static final int PICK_MOD = 2;
     private static final int PICK_PACK = 3;
-    private static final int HOME = 0, MODS = 1, PROFILE = 2, SETTINGS = 3, LOG = 4, CATALOG = 5, PACKS = 6;
-    private static final String[] PAGES = {"Horizon", "Мои моды", "Профиль", "Настройки", "Журнал", "Каталог", "Ресурспаки"};
+    private static final int HOME = 0, MODS = 1, PROFILE = 2, SETTINGS = 3, LOG = 4, CATALOG = 5, PACKS = 6, VERSIONS = 7;
+    private static final String[] PAGES = {"Horizon", "Мои моды", "Профиль", "Настройки", "Журнал", "Каталог", "Ресурспаки", "Версии"};
 
     /* Two themes: background, sidebar, card, card border, button border, accent, second accent,
        banner top, banner bottom. */
@@ -181,7 +181,7 @@ public class LauncherActivity extends Activity {
         nav.removeAllViews();
         boolean wide = nav.getOrientation() == LinearLayout.VERTICAL;
         // Profile and log live under Settings.
-        int lit = page == PROFILE || page == LOG ? SETTINGS : page;
+        int lit = page == PROFILE || page == LOG || page == VERSIONS ? SETTINGS : page;
         int[][] tabs = {{HOME, 0}, {CATALOG, 1}, {MODS, 2}, {PACKS, 3}, {SETTINGS, 4}};
         String[] names = {"Игра", "Каталог", "Моды", "Паки", "Настройки"};
         for (int[] tab : tabs) {
@@ -215,6 +215,7 @@ public class LauncherActivity extends Activity {
             case SETTINGS: settingsPage(); break;
             case LOG: logPage(); break;
             case CATALOG: catalogPage(); break;
+            case VERSIONS: versionsPage(); break;
             default: homePage();
         }
     }
@@ -934,9 +935,96 @@ public class LauncherActivity extends Activity {
         half(pair, "Проверить Java", v -> checkJava());
         half(pair, "Журнал", v -> show(LOG));
         add(content, pair, LinearLayout.LayoutParams.WRAP_CONTENT, 4);
+        button(content, "Версии Horizon", v -> show(VERSIONS));
         log = text("", 12, MUTED, false);
         log.setTextIsSelectable(true);
         content.addView(log);
+    }
+
+    private List<Versions.Build> builds;
+    private String buildsError;
+    private boolean buildsLoading;
+
+    /** The Horizon this APK was built from, as the workflow wrote it: label, then commit. */
+    private String[] installedBuild() {
+        try (InputStream in = getAssets().open("horizon_version.txt")) {
+            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+            byte[] buf = new byte[512];
+            int n;
+            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+            String[] lines = out.toString("UTF-8").trim().split("\\n");
+            return new String[] {lines[0].trim(), lines.length > 1 ? lines[1].trim() : ""};
+        } catch (IOException | RuntimeException e) {
+            return new String[] {"неизвестно", ""};
+        }
+    }
+
+    private void versionsPage() {
+        title("Версии Horizon", "Сборки из зеркала " + Versions.MIRROR + ". Версия вшита в APK при сборке: "
+                + "выбери новую и собери APK в GitHub Actions.");
+        String[] now = installedBuild();
+        LinearLayout here = card();
+        here.addView(text("Установлено", 12, MUTED, false));
+        here.addView(text(now[0], 16, TEXT, true));
+        if (!now[1].isEmpty()) here.addView(text("коммит " + now[1].substring(0, Math.min(10, now[1].length())), 12, MUTED, false));
+        add(content, here, LinearLayout.LayoutParams.WRAP_CONTENT, 10);
+        button(content, "Обновить список", v -> {
+            builds = null;
+            buildsError = null;
+            show(VERSIONS);
+        });
+        if (builds == null && !buildsLoading && buildsError == null) {
+            buildsLoading = true;
+            network.execute(() -> {
+                List<Versions.Build> found = null;
+                String error = null;
+                try {
+                    found = Versions.fetch(new File(getCacheDir(), "mirror-releases.json"));
+                } catch (IOException | org.json.JSONException e) {
+                    error = e.getMessage() == null ? e.toString() : e.getMessage();
+                }
+                List<Versions.Build> list = found;
+                String failed = error;
+                runOnUiThread(() -> {
+                    buildsLoading = false;
+                    builds = list;
+                    buildsError = failed;
+                    if (page == VERSIONS) show(VERSIONS);
+                });
+            });
+        }
+        if (builds == null) {
+            content.addView(text(buildsLoading ? "Загружаю список..." : "Список недоступен: " + buildsError,
+                    14, buildsLoading ? MUTED : WARN, false));
+            return;
+        }
+        if (builds.isEmpty()) content.addView(text("В зеркале пока нет релизов.", 14, MUTED, false));
+        for (Versions.Build b : builds) {
+            boolean here2 = b.tag.equals(now[0]) || (b.commit != null && now[1].startsWith(b.commit));
+            LinearLayout box = card();
+            box.addView(text(b.tag, 15, TEXT, true));
+            String meta = b.date + (b.nightly ? " · nightly" : "")
+                    + (b.commit == null ? " · без коммита в имени" : " · коммит " + b.commit);
+            box.addView(text(meta, 12, MUTED, false));
+            if (here2) {
+                box.addView(text("Эта версия установлена", 13, OK, true));
+            } else if (!Versions.patched(b.commit)) {
+                box.addView(text("Патч Android для этой версии ещё не перенесён", 13, WARN, false));
+            } else {
+                button(box, "Скопировать и открыть сборку", v -> {
+                    getSystemService(ClipboardManager.class)
+                            .setPrimaryClip(ClipData.newPlainText("horizon_version", b.tag));
+                    android.widget.Toast.makeText(this,
+                            "Тег скопирован. В Actions нажми Run workflow и вставь его в поле версии",
+                            android.widget.Toast.LENGTH_LONG).show();
+                    startActivity(new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(
+                            "https://github.com/pudgerinno/TNLOM_android/actions/workflows/android.yml")));
+                });
+            }
+            add(content, box, LinearLayout.LayoutParams.WRAP_CONTENT, 10);
+        }
+        content.addView(text("Сборка идёт только для версий, под которые перенесён патч Android. "
+                + "Для остальных она остановится с понятной ошибкой, и приложение останется прежним.", 12, MUTED, false));
     }
 
     private void logPage() {
