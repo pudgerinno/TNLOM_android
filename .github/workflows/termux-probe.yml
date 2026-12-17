@@ -12,9 +12,25 @@ jobs:
       - name: Probe
         run: |
           set -u
-          base=https://packages.termux.dev/apt/termux-main
           mkdir -p /tmp/p && cd /tmp/p
-          curl -fsSL "$base/dists/stable/main/binary-aarch64/Packages.xz" | xz -dc > Packages
+          # Termux's repo layout and mirrors vary: try each host and each index file name.
+          base=""
+          for b in https://packages.termux.dev/apt/termux-main https://packages-cf.termux.dev/apt/termux-main https://plug-mirror.rcac.purdue.edu/termux/termux-main; do
+            for f in Packages Packages.gz Packages.xz; do
+              url="$b/dists/stable/main/binary-aarch64/$f"
+              if curl -fsSL -m 120 "$url" -o idx.raw; then
+                case "$f" in
+                  Packages) cp idx.raw Packages ;;
+                  Packages.gz) gzip -dc idx.raw > Packages ;;
+                  Packages.xz) xz -dc idx.raw > Packages ;;
+                esac
+                if grep -q "^Package: rust$" Packages; then base="$b"; echo "index: $url"; break 2; fi
+              else
+                echo "no $url"
+              fi
+            done
+          done
+          [ -n "$base" ] || { echo "::error::не нашёл индекс пакетов Termux ни на одном из адресов"; exit 1; }
           # Dependency closure of rust, from the Depends lines (first alternative, no versions).
           python3 - <<'PY' > closure.txt
           import re
