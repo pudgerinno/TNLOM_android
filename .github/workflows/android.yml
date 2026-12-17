@@ -1,6 +1,11 @@
 name: android-apk
 on:
   workflow_dispatch:
+    inputs:
+      horizon_version:
+        description: "Версия Horizon: тег из TNLOM-horizon-mirror (nightly-2026-12-13-7ec3f5b) или коммит. Пусто = закреплённая"
+        required: false
+        default: ""
   push:
     branches: [main]
 env:
@@ -11,11 +16,43 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - name: Horizon sources (pinned) + patch
+      - name: Horizon sources (chosen version) + patch
+        env:
+          INPUT_VERSION: ${{ inputs.horizon_version }}
         run: |
+          # Empty input: the pinned commit. A mirror tag ends with its commit's short hash.
+          label="закреплённая версия"; ref="$HORIZON_REF"
+          v="$(printf '%s' "$INPUT_VERSION" | tr -d '[:space:]')"
+          if [ -n "$v" ]; then
+            if [[ "$v" =~ ^[0-9a-fA-F]{7,40}$ ]]; then
+              ref="$v"; label="$v"
+            elif [[ "$v" =~ ^[A-Za-z0-9._+-]+$ ]]; then
+              git ls-remote --exit-code --tags https://github.com/pudgerinno/TNLOM-horizon-mirror "refs/tags/$v" >/dev/null \
+                || { echo "::error::тега $v нет в TNLOM-horizon-mirror"; exit 1; }
+              base="${v%-mirror.*}"; ref="${base##*-}"
+              [[ "$ref" =~ ^[0-9a-f]{7,40}$ ]] || { echo "::error::в теге $v нет хеша коммита"; exit 1; }
+              label="$v"
+            else
+              echo "::error::версия должна быть тегом зеркала или коммитом"; exit 1
+            fi
+          fi
           git clone https://github.com/horizon-rust/horizon horizon
-          git -C horizon checkout "$HORIZON_REF"
-          git -C horizon apply --whitespace=nowarn ../patches/horizon-android.patch
+          git -C horizon checkout "$ref" || { echo "::error::коммита $ref нет в horizon-rust/horizon"; exit 1; }
+          full="$(git -C horizon rev-parse HEAD)"
+          # A patch made for exactly this commit wins; otherwise the default one (pinned commit).
+          patch_file="../patches/horizon-android.patch"
+          if [ -f "patches/by-commit/${full:0:7}.patch" ]; then patch_file="../patches/by-commit/${full:0:7}.patch"; fi
+          echo "Патч: $patch_file"
+          if ! git -C horizon apply --check --whitespace=nowarn "$patch_file"; then
+            echo "::error::Патч Android не подходит к версии $label ($full). Готовые патчи: закреплённый коммит $HORIZON_REF и файлы в patches/by-commit. Для другой версии патч нужно перенести."
+            exit 1
+          fi
+          git -C horizon apply --whitespace=nowarn "$patch_file"
+          grep -A1 '^name = "winit"$' horizon/Cargo.lock | grep -q 'version = "0.30.13"' \
+            || { echo "::error::В этой версии Horizon другая версия winit, патчи окна рассчитаны на 0.30.13"; exit 1; }
+          mkdir -p android/app/src/main/assets
+          printf '%s\n%s\n' "$label" "$full" > android/app/src/main/assets/horizon_version.txt
+          echo "Horizon: $label ($full)"
           # The window library drops gamepad sticks on Android: build a patched copy of it.
           curl -sSfL https://static.crates.io/crates/winit/winit-0.30.13.crate -o winit.crate
           mkdir -p horizon/third_party/winit
