@@ -936,6 +936,7 @@ public class LauncherActivity extends Activity {
         half(pair, "Журнал", v -> show(LOG));
         add(content, pair, LinearLayout.LayoutParams.WRAP_CONTENT, 4);
         button(content, "Версии Horizon", v -> show(VERSIONS));
+        button(content, "Проверить сборку модов", v -> startActivity(new Intent(this, BuildProbeActivity.class)));
         log = text("", 12, MUTED, false);
         log.setTextIsSelectable(true);
         content.addView(log);
