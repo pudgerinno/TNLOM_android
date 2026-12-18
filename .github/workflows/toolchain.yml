@@ -1,0 +1,74 @@
+name: Build toolchain package
+# Packs Termux's aarch64 Rust toolchain (rustc, cargo, clang, lld, sysroot, termux-exec) for the app's
+# in-app build: every Termux path is rewritten to the app's own folder, then the package is attached to
+# the release "toolchain". Run once; the app downloads it when you press "Проверить сборку модов".
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  BASE: https://packages.termux.dev/apt/termux-main
+  APP_PREFIX: /data/data/dev.tnlom.horizon/files/usr
+
+jobs:
+  pack:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download packages
+        run: |
+          set -eu
+          mkdir -p /tmp/p && cd /tmp/p
+          curl -fsSL "$BASE/dists/stable/main/binary-aarch64/Packages" -o Packages
+          python3 - <<'PY' > closure.txt
+          import re
+          pk = {}
+          for block in open("Packages").read().split("\n\n"):
+              f = dict(l.split(": ", 1) for l in block.split("\n") if ": " in l and not l.startswith(" "))
+              if "Package" in f:
+                  pk[f["Package"]] = f
+          seen, todo = [], ["rust", "termux-exec"]
+          while todo:
+              n = todo.pop()
+              if n in seen or n not in pk:
+                  continue
+              seen.append(n)
+              for dep in pk[n].get("Depends", "").split(","):
+                  dep = re.sub(r"\(.*?\)", "", dep.split("|")[0]).strip()
+                  if dep:
+                      todo.append(dep)
+          for n in seen:
+              print(n, pk[n]["Version"], pk[n]["Filename"])
+          PY
+          cat closure.txt
+          while read -r name version file; do
+            curl -fsSL "$BASE/$file" -o "$(echo "$file" | tr '/:' '__')"
+          done < closure.txt
+      - name: Repack for the app
+        run: |
+          set -eu
+          cd /tmp/p && mkdir x
+          for d in *.deb; do dpkg-deb -x "$d" x; done
+          mkdir -p /tmp/pkg
+          mv x/data/data/com.termux/files/usr /tmp/pkg/usr
+          cd /tmp/pkg
+          rm -rf usr/share/man usr/share/doc usr/share/info usr/share/bash-completion
+          # Text files (shebangs, config, scripts) get the app's own prefix. Binaries are left alone:
+          # their library search is overridden with LD_LIBRARY_PATH when the app starts them.
+          grep -rIl "/data/data/com.termux/files/usr" usr | while read -r f; do
+            sed -i "s#/data/data/com.termux/files/usr#$APP_PREFIX#g" "$f"
+          done
+          echo "== binaries that still hard-code the Termux path (informational)"
+          grep -rl "/data/data/com.termux" usr | head -30 || true
+          echo "== preload libraries"; find usr -name "libtermux-exec*" | head
+          tar czf /tmp/toolchain-aarch64.tar.gz usr
+          ls -l /tmp/toolchain-aarch64.tar.gz
+      - name: Publish release asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view toolchain --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
+            || gh release create toolchain --repo "$GITHUB_REPOSITORY" --title "Toolchain for in-app builds" \
+                 --notes "Termux Rust toolchain repacked for the app (see toolchain.yml). Not a game release."
+          gh release upload toolchain /tmp/toolchain-aarch64.tar.gz --repo "$GITHUB_REPOSITORY" --clobber
