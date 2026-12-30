@@ -62,8 +62,15 @@ jobs:
           echo "== binaries that still hard-code the Termux path (informational)"
           grep -rl "/data/data/com.termux" usr | head -30 || true
           echo "== preload libraries"; find usr -name "libtermux-exec*" | head
+          test -x usr/bin/rustc
+          test -x usr/bin/cargo
+          test -x usr/bin/clang
+          echo "== toolchain executables"
+          usr/bin/rustc --version || true
+          usr/bin/cargo --version || true
           tar czf /tmp/toolchain-aarch64.tar.gz usr
-          ls -l /tmp/toolchain-aarch64.tar.gz
+          sha256sum /tmp/toolchain-aarch64.tar.gz | tee /tmp/toolchain-aarch64.tar.gz.sha256
+          ls -lh /tmp/toolchain-aarch64.tar.gz
       - name: Publish release asset
         env:
           GH_TOKEN: ${{ github.token }}
@@ -71,4 +78,4 @@ jobs:
           gh release view toolchain --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
             || gh release create toolchain --repo "$GITHUB_REPOSITORY" --title "Toolchain for in-app builds" \
                  --notes "Termux Rust toolchain repacked for the app (see toolchain.yml). Not a game release."
-          gh release upload toolchain /tmp/toolchain-aarch64.tar.gz --repo "$GITHUB_REPOSITORY" --clobber
+          gh release upload toolchain /tmp/toolchain-aarch64.tar.gz /tmp/toolchain-aarch64.tar.gz.sha256 --repo "$GITHUB_REPOSITORY" --clobber
