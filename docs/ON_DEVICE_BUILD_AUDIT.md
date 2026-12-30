@@ -48,6 +48,23 @@
 
 `mirror.py` проверяет Ed25519-подпись списка релизов и SHA-256 скачиваемых файлов. Фильтр `wanted()` зеркалирует готовые desktop-бинарники Linux/Windows/macOS и исключает launcher/server/SDK/source-файлы. Android APK из этого скрипта не получается; Android build workflow — отдельный путь.
 
+### Изменение в рабочей копии: Cargo project builder MVP
+
+В `BuildProbeActivity` добавлены:
+- проверка `cargo --version` после установки toolchain;
+- выбор папки проекта через Android Storage Access Framework;
+- копирование исходников в приватную папку приложения (без прямого исполнения из внешнего storage);
+- поиск `Cargo.toml` и запуск `cargo build --release` через Android linker;
+- экспорт найденной `lib*.so` через системный диалог сохранения файла.
+
+Ограничения MVP:
+- поддерживается один найденный `Cargo.toml` (первый по обходу до глубины 8);
+- сборка запускается с двумя Cargo jobs;
+- ожидается crate, который сам корректно настраивает `cdylib` и toolchain;
+- зависимости Cargo могут скачиваться при первом билде;
+- экспортируется `.so`, но она **не** упаковывается в `.hmod` и **не** подключается к Horizon;
+- toolchain package workflow теперь проверяет наличие `rustc`, `cargo` и `clang` и публикует SHA-256 sidecar; приложение проверяет digest после загрузки архива. Старый release asset без sidecar будет отклонён до повторной публикации toolchain.
+
 ## 2. Главные технические ограничения
 
 ### «Все версии Horizon»
@@ -140,7 +157,7 @@
 
 ## 5. Проверки, которые пока не выполнены
 
-В текущей среде нет Gradle, Android SDK/NDK и Rust toolchain. Поэтому APK не собирался, Java/Gradle проект не проходил compile check, Rust pipeline не запускалась на устройстве. Изменение UI проверено на уровне текстовой замены исходника, но требует Android build/CI.
+В текущей среде нет Gradle, Android SDK/NDK и Rust toolchain. Поэтому APK не собирался, Java/Gradle проект не проходил compile check, Cargo Builder не запускался на устройстве. Изменения требуют Android build/CI и проверки на реальном arm64 устройстве.
 
 ## 6. Внешние технические ориентиры
 

@@ -25,4 +25,4 @@ Horizon не содержит игровые файлы Mojang. Для запу�
 
 ## План локальной сборки
 
-См. [`docs/ON_DEVICE_BUILD_AUDIT.md`](docs/ON_DEVICE_BUILD_AUDIT.md). Полная локальная сборка Horizon требует не только Rust: нужны исходники, Cargo registry/cache, Rust target и `rust-src`, Android NDK/linker, packaging/signing tools, обработка build scripts и устойчивое фоновое выполнение. Текущий `BuildProbeActivity` проверяет только запуск компилятора и тестовую библиотеку.
+См. [`docs/ON_DEVICE_BUILD_AUDIT.md`](docs/ON_DEVICE_BUILD_AUDIT.md). Полная локальная сборка Horizon требует не только Rust: нужны исходники, Cargo registry/cache, Rust target и `rust-src`, Android NDK/linker, packaging/signing tools, обработка build scripts и устойчивое фоновое выполнение. `BuildProbeActivity` содержит Cargo Builder MVP. Полная локальная сборка Horizon APK и интеграция с форматом модов ещё не реализованы.
