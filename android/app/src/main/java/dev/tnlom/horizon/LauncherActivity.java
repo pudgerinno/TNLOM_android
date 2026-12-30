@@ -961,8 +961,8 @@ public class LauncherActivity extends Activity {
     }
 
     private void versionsPage() {
-        title("Версии Horizon", "Сборки из зеркала " + Versions.MIRROR + ". Версия вшита в APK при сборке: "
-                + "выбери новую и собери APK в GitHub Actions.");
+        title("Версии Horizon", "Список релизов из " + Versions.MIRROR
+                + ". Выбери версию: GitHub Actions проверит совместимость Android-патча перед сборкой APK.");
         String[] now = installedBuild();
         LinearLayout here = card();
         here.addView(text("Установлено", 12, MUTED, false));
@@ -1009,10 +1009,13 @@ public class LauncherActivity extends Activity {
             box.addView(text(meta, 12, MUTED, false));
             if (here2) {
                 box.addView(text("Эта версия установлена", 13, OK, true));
-            } else if (!Versions.patched(b.commit)) {
-                box.addView(text("Патч Android для этой версии ещё не перенесён", 13, WARN, false));
+            } else if (b.commit == null) {
+                box.addView(text("В теге нет хеша исходного коммита: автоматическая сборка невозможна.", 13, WARN, false));
             } else {
-                button(box, "Скопировать и открыть сборку", v -> {
+                if (!Versions.patched(b.commit)) {
+                    box.addView(text("Совместимость Android-патча ещё не подтверждена. GitHub Actions проверит патч и остановит сборку, если он не подходит.", 13, WARN, false));
+                }
+                button(box, "Проверить совместимость и открыть сборку", v -> {
                     getSystemService(ClipboardManager.class)
                             .setPrimaryClip(ClipData.newPlainText("horizon_version", b.tag));
                     android.widget.Toast.makeText(this,
@@ -1024,8 +1027,9 @@ public class LauncherActivity extends Activity {
             }
             add(content, box, LinearLayout.LayoutParams.WRAP_CONTENT, 10);
         }
-        content.addView(text("Сборка идёт только для версий, под которые перенесён патч Android. "
-                + "Для остальных она остановится с понятной ошибкой, и приложение останется прежним.", 12, MUTED, false));
+        content.addView(text("Для неизвестных коммитов выполняется предварительная проверка применимости патча. "
+                + "Это не означает, что каждая версия уже поддерживается: несовместимый патч остановит сборку, "
+                + "а установленный APK останется без изменений.", 12, MUTED, false));
     }
 
     private void logPage() {
