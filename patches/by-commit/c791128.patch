@@ -1298,7 +1298,7 @@ index f6d7579eac..5972aedc4e 100644
 diff --git a/crates/horizon-client/src/game/interface/pad/mod.rs b/crates/horizon-client/src/game/interface/pad/mod.rs
 --- a/crates/horizon-client/src/game/interface/pad/mod.rs
 +++ b/crates/horizon-client/src/game/interface/pad/mod.rs
-@@ -61,4 +61,8 @@
+@@ -61,4 +61,12 @@
  /// The controllers and the state the game last acted on.
  #[derive(Default)]
  pub(super) struct Pads {
