@@ -1,8 +1,12 @@
 name: Build toolchain package
-# Packs Termux's aarch64 Rust toolchain (rustc, cargo, clang, lld, sysroot, termux-exec) for the app's
-# in-app build: every Termux path is rewritten to the app's own folder, then the package is attached to
-# the release "toolchain". Run once; the app downloads it when you press "Проверить сборку модов".
+# Packages the ARM64 on-device resource preparer runtime: Rust/Cargo, clang, Git, Python,
+# termux-exec and a full Java 25 JDK. The app verifies the SHA-256 before installing it.
 on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/toolchain.yml"
+      - "phone/prepare_on_phone.py"
   workflow_dispatch:
 
 permissions:
@@ -16,6 +20,9 @@ jobs:
   pack:
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+      - name: Validate on-device resource preparer
+        run: python3 -m py_compile phone/prepare_on_phone.py
       - name: Download packages
         run: |
           set -eu
@@ -28,7 +35,7 @@ jobs:
               f = dict(l.split(": ", 1) for l in block.split("\n") if ": " in l and not l.startswith(" "))
               if "Package" in f:
                   pk[f["Package"]] = f
-          seen, todo = [], ["rust", "termux-exec"]
+          seen, todo = [], ["rust", "termux-exec", "python", "git", "openjdk-25", "ca-certificates"]
           while todo:
               n = todo.pop()
               if n in seen or n not in pk:
@@ -59,15 +66,55 @@ jobs:
           grep -rIl "/data/data/com.termux/files/usr" usr | while read -r f; do
             sed -i "s#/data/data/com.termux/files/usr#$APP_PREFIX#g" "$f"
           done
+          # Rewrite absolute symlinks too; grep/sed only visits file contents.
+          find usr -type l -print0 | while IFS= read -r -d '' link; do
+            target="$(readlink "$link")"
+            case "$target" in
+              /data/data/com.termux/files/usr/*)
+                ln -sfn "$APP_PREFIX${target#/data/data/com.termux/files/usr}" "$link"
+                ;;
+            esac
+          done
+          # The alternatives link is generated at install time, not always stored in the .deb.
+          if [ ! -x usr/bin/python3 ]; then
+            for candidate in usr/bin/python3.[0-9]*; do
+              if [ -x "$candidate" ]; then
+                ln -s "$(basename "$candidate")" usr/bin/python3
+                break
+              fi
+            done
+          fi
+          test -x usr/bin/python3 || {
+            echo "::error::Python package did not supply a python3 executable"
+            exit 1
+          }
+          # openjdk-25 ships an absolute symlink to the regular Termux prefix.
+          # Repoint it at this app's private toolchain prefix.
+          cacerts="usr/lib/jvm/java-25-openjdk/lib/security/cacerts"
+          if [ -L "$cacerts" ]; then
+            ln -sfn "$APP_PREFIX/etc/tls/certs/java/cacerts" "$cacerts"
+          fi
+          test -s usr/etc/tls/cert.pem || {
+            echo "::error::Termux CA certificate bundle is missing"
+            exit 1
+          }
           echo "== binaries that still hard-code the Termux path (informational)"
           grep -rl "/data/data/com.termux" usr | head -30 || true
           echo "== preload libraries"; find usr -name "libtermux-exec*" | head
           test -x usr/bin/rustc
           test -x usr/bin/cargo
           test -x usr/bin/clang
+          test -x usr/bin/python3
+          test -x usr/bin/git
+          test -x usr/lib/jvm/java-25-openjdk/bin/java
+          test -x usr/lib/jvm/java-25-openjdk/bin/javac
           echo "== toolchain executables"
           usr/bin/rustc --version || true
           usr/bin/cargo --version || true
+          echo "== packaged Python, Git and Java 25"
+          ls -l usr/bin/python3 usr/bin/git
+          ls -l usr/lib/jvm/java-25-openjdk/bin/java usr/lib/jvm/java-25-openjdk/bin/javac
+          du -sh usr
           tar czf /tmp/toolchain-aarch64.tar.gz usr
           sha256sum /tmp/toolchain-aarch64.tar.gz | tee /tmp/toolchain-aarch64.tar.gz.sha256
           ls -lh /tmp/toolchain-aarch64.tar.gz

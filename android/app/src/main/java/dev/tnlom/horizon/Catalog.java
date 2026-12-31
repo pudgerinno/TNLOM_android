@@ -78,9 +78,28 @@ final class Catalog {
             ByteArrayOutputStream out = new ByteArrayOutputStream();
             get(INDEX, out, 16L << 20);
             data = out.toByteArray();
-            try (OutputStream save = new FileOutputStream(cache)) {
-                save.write(data);
+            File parent = cache.getParentFile();
+            if (parent != null && !parent.isDirectory() && !parent.mkdirs()) {
+                throw new IOException("не создать кэш каталога");
             }
+            File part = new File(parent, cache.getName() + ".part");
+            File backup = new File(parent, cache.getName() + ".previous");
+            backup.delete();
+            try (FileOutputStream save = new FileOutputStream(part)) {
+                save.write(data);
+                save.getFD().sync();
+            }
+            boolean hadCache = cache.exists();
+            if (hadCache && !cache.renameTo(backup)) {
+                part.delete();
+                throw new IOException("не сохранить старый кэш каталога");
+            }
+            if (!part.renameTo(cache)) {
+                if (hadCache && backup.exists()) backup.renameTo(cache);
+                part.delete();
+                throw new IOException("не обновить кэш каталога");
+            }
+            backup.delete();
         } catch (IOException e) {
             if (!cache.isFile()) throw e;
             ByteArrayOutputStream out = new ByteArrayOutputStream();
@@ -205,8 +224,23 @@ final class Catalog {
             if (temp.length() != project.size || !hex.toString().equals(project.sha256)) {
                 throw new IOException("файл не совпал с реестром");
             }
-            if (!temp.renameTo(new File(folder, project.file))) throw new IOException("не сохранить файл");
-            if (project.kind.equals("mod")) setEnabled(gameDir, project.id, true);
+            File target = new File(folder, project.file);
+            File backup = new File(folder, project.file + ".previous");
+            backup.delete();
+            boolean hadTarget = target.exists();
+            if (hadTarget && !target.renameTo(backup)) throw new IOException("не сохранить предыдущую версию");
+            if (!temp.renameTo(target)) {
+                if (hadTarget && backup.exists()) backup.renameTo(target);
+                throw new IOException("не сохранить файл");
+            }
+            try {
+                if (project.kind.equals("mod")) setEnabled(gameDir, project.id, true);
+            } catch (IOException e) {
+                target.delete();
+                if (hadTarget && backup.exists()) backup.renameTo(target);
+                throw e;
+            }
+            backup.delete();
         } catch (NoSuchAlgorithmException e) {
             throw new IOException(e);
         } finally {
@@ -228,10 +262,26 @@ final class Catalog {
             }
         }
         if (on != null) text.append("mod.").append(id).append(':').append(on).append('\n');
-        gameDir.mkdirs();
-        try (OutputStream out = new FileOutputStream(file)) {
+        if (!gameDir.isDirectory() && !gameDir.mkdirs()) throw new IOException("не создать папку игры");
+        File temp = new File(gameDir, "horizon-mods.txt.part");
+        File backup = new File(gameDir, "horizon-mods.txt.previous");
+        File target = file;
+        backup.delete();
+        try (FileOutputStream out = new FileOutputStream(temp)) {
             out.write(text.toString().getBytes(StandardCharsets.UTF_8));
+            out.getFD().sync();
         }
+        boolean hadFile = target.exists();
+        if (hadFile && !target.renameTo(backup)) {
+            temp.delete();
+            throw new IOException("не сохранить прежний список модов");
+        }
+        if (!temp.renameTo(target)) {
+            if (hadFile && backup.exists()) backup.renameTo(target);
+            temp.delete();
+            throw new IOException("не сохранить список модов");
+        }
+        backup.delete();
     }
 
     static void get(String url, OutputStream out, long max) throws IOException {

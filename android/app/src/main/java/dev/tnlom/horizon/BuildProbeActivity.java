@@ -9,8 +9,11 @@ import android.graphics.Color;
 import android.graphics.Typeface;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
+import android.provider.Settings;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -44,11 +47,18 @@ public class BuildProbeActivity extends Activity {
     private TextView out;
     private Button run;
     private Button buildProject;
+    private Button prepareResources;
     private Uri projectTree;
     private File lastArtifact;
     private boolean working;
     private static final int PICK_PROJECT = 4107;
     private static final int EXPORT_ARTIFACT = 4108;
+    private static final int MAX_PROJECT_FILES = 10000;
+    private static final long MAX_PROJECT_BYTES = 1L << 30;
+    private static final int MAX_LOG_CHARS = 1_000_000;
+    private static final long MAX_LOG_FILE = 4L << 20;
+    private int copiedProjectFiles;
+    private long copiedProjectBytes;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -74,6 +84,17 @@ public class BuildProbeActivity extends Activity {
         run.setText("Проверить Rust и Cargo");
         run.setOnClickListener(v -> start());
         root.addView(run);
+        prepareResources = new Button(this);
+        prepareResources.setText("Подготовить ресурсы для этого APK");
+        prepareResources.setOnClickListener(v -> confirmPrepareResources());
+        root.addView(prepareResources);
+        TextView resourcesNote = new TextView(this);
+        resourcesNote.setText("Ресурсы готовятся на телефоне для точного commit Horizon из APK. "
+                + "Будут использованы локальные файлы Minecraft, а при их отсутствии — официальные загрузки Mojang. "
+                + "Нужны интернет и несколько гигабайт свободного места.");
+        resourcesNote.setTextColor(Color.parseColor("#9aa3b2"));
+        resourcesNote.setPadding(0, pad / 2, 0, pad / 2);
+        root.addView(resourcesNote);
         Button choose = new Button(this);
         choose.setText("Выбрать папку Cargo-проекта");
         choose.setOnClickListener(v -> {
@@ -116,6 +137,10 @@ public class BuildProbeActivity extends Activity {
             } catch (IOException ignored) {
             }
         }
+        if (getIntent().getBooleanExtra("tnlom_prepare_resources", false)) {
+            getIntent().removeExtra("tnlom_prepare_resources");
+            root.post(this::confirmPrepareResources);
+        }
     }
 
     @Override
@@ -143,10 +168,179 @@ public class BuildProbeActivity extends Activity {
         }
     }
 
+    private void confirmPrepareResources() {
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("Подготовить ресурсы Horizon")
+                .setMessage("Сборка выполняется на устройстве. При отсутствии готовых файлов Minecraft "
+                        + "будут загружены официальные данные Mojang. Операция может скачать сотни мегабайт, "
+                        + "собрать Rust-подготовщик и занять несколько гигабайт. Ничего не публикуется в GitHub. "
+                        + "Оставь приложение открытым до завершения.")
+                .setNegativeButton("Отмена", null)
+                .setPositiveButton("Продолжить", (dialog, which) -> startResourcePreparation())
+                .show();
+    }
+
+    private void startResourcePreparation() {
+        if (working) return;
+        if (Build.VERSION.SDK_INT >= 30 && !Environment.isExternalStorageManager()) {
+            log("Нужен доступ ко всем файлам, чтобы сохранить ресурсы в /sdcard/Horizon. Разреши доступ и повтори.");
+            startActivity(new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                    Uri.parse("package:" + getPackageName())));
+            return;
+        }
+        working = true;
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        run.setEnabled(false);
+        prepareResources.setEnabled(false);
+        buildProject.setEnabled(false);
+        out.setText("");
+        new File(getFilesDir(), "build-probe.log").delete();
+        new Thread(() -> {
+            try {
+                prepareResourcesLocally();
+            } catch (Throwable e) {
+                log("ОШИБКА ПОДГОТОВКИ РЕСУРСОВ: " + e);
+                runOnUiThread(() -> android.widget.Toast.makeText(this,
+                        "Подготовка ресурсов не удалась. Открой журнал Rust/Cargo.",
+                        android.widget.Toast.LENGTH_LONG).show());
+            } finally {
+                runOnUiThread(() -> {
+                    working = false;
+                    getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                    run.setEnabled(true);
+                    prepareResources.setEnabled(true);
+                    buildProject.setEnabled(projectTree != null);
+                });
+            }
+        }, "horizon-resource-preparation").start();
+    }
+
+    private void prepareResourcesLocally() throws Exception {
+        if (!Arrays.asList(Build.SUPPORTED_ABIS).contains("arm64-v8a")) {
+            throw new IOException("Сборка ресурсов сейчас поддерживается только на arm64-v8a.");
+        }
+        File files = getFilesDir();
+        if (files.getUsableSpace() < (4L << 30)) {
+            throw new IOException("Нужно не менее 4 ГБ свободного места во внутренней памяти. Сейчас: "
+                    + files.getUsableSpace() / (1L << 30) + " ГБ.");
+        }
+        File usr = ensureResourceToolchain(files);
+        File javaHome = new File(usr, "lib/jvm/java-25-openjdk");
+        if (!new File(javaHome, "bin/javac").isFile() || !new File(javaHome, "bin/java").isFile()) {
+            throw new IOException("В пакете toolchain нет полного JDK 25. Обнови workflow Build toolchain package.");
+        }
+
+        String[] build = bundledHorizonBuild();
+        String commit = build[1];
+        File script = new File(files, "prepare_on_phone.py");
+        try (InputStream in = getAssets().open("prepare_on_phone.py");
+             FileOutputStream outFile = new FileOutputStream(script)) {
+            byte[] buffer = new byte[1 << 16];
+            for (int n; (n = in.read(buffer)) != -1; ) outFile.write(buffer, 0, n);
+        } catch (IOException e) {
+            throw new IOException("В этой версии APK нет локального подготовщика ресурсов. Пересобери APK из актуального main.", e);
+        }
+
+        File home = new File(files, "home");
+        File tmp = new File(files, "tmp");
+        File cargoHome = new File(files, "cargo-home");
+        File cargoTarget = new File(files, "cargo-target-horizon");
+        home.mkdirs(); tmp.mkdirs(); cargoHome.mkdirs(); cargoTarget.mkdirs();
+        File preload = firstExisting(usr, "lib/libtermux-exec-ld-preload.so", "lib/libtermux-exec.so");
+        Map<String, String> environment = env(files, usr, preload);
+        environment.put("TNLOM_IN_APP", "1");
+        environment.put("PYTHONHOME", usr.getAbsolutePath());
+        environment.put("PYTHONNOUSERSITE", "1");
+        File caBundle = new File(usr, "etc/tls/cert.pem");
+        if (caBundle.isFile()) {
+            environment.put("SSL_CERT_FILE", caBundle.getAbsolutePath());
+            environment.put("GIT_SSL_CAINFO", caBundle.getAbsolutePath());
+            environment.put("CARGO_HTTP_CAINFO", caBundle.getAbsolutePath());
+        }
+        environment.put("JAVA_HOME", javaHome.getAbsolutePath());
+        environment.put("PATH", new File(usr, "bin").getAbsolutePath() + ":"
+                + new File(javaHome, "bin").getAbsolutePath() + ":/system/bin");
+        environment.put("CARGO_HOME", cargoHome.getAbsolutePath());
+        environment.put("CARGO_TARGET_DIR", cargoTarget.getAbsolutePath());
+        environment.put("CARGO_BUILD_JOBS", "1");
+        environment.put("HORIZON_PREPARE_JOBS", "1");
+        environment.put("RUSTFLAGS", "");
+        String linker = "/system/bin/linker64";
+        File python = new File(usr, "bin/python3");
+        if (!python.isFile()) throw new IOException("В toolchain нет Python 3. Обнови workflow Build toolchain package.");
+        log("Готовлю ресурсы для Horizon commit " + commit + ".");
+        log("Использую JDK: " + javaHome);
+        log("Свободно во внутренней памяти: " + files.getUsableSpace() / (1L << 30) + " ГБ");
+        int code = exec(prefixed(linker, python.getAbsolutePath(), script.getAbsolutePath(),
+                "--horizon-ref", commit), environment, 360);
+        if (code != 0) throw new IOException("Подготовка завершилась с кодом " + code + ". См. журнал выше.");
+        log("ГОТОВО: ресурсы для Horizon " + commit + " установлены в /sdcard/Horizon.");
+    }
+
+    private String[] bundledHorizonBuild() throws IOException {
+        try (InputStream in = getAssets().open("horizon_version.txt");
+             java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream()) {
+            byte[] buffer = new byte[512];
+            for (int n; (n = in.read(buffer)) != -1; ) bytes.write(buffer, 0, n);
+            String[] lines = bytes.toString("UTF-8").trim().split("\\r?\\n");
+            if (lines.length < 2 || !lines[1].matches("[0-9a-fA-F]{40}")) {
+                throw new IOException("В APK отсутствует точный 40-значный commit Horizon.");
+            }
+            return lines;
+        }
+    }
+
+    private File ensureResourceToolchain(File files) throws Exception {
+        File usr = new File(files, "usr");
+        String[] required = {"bin/rustc", "bin/cargo", "bin/git", "bin/python3",
+                "lib/jvm/java-25-openjdk/bin/java", "lib/jvm/java-25-openjdk/bin/javac"};
+        boolean complete = true;
+        for (String item : required) if (!new File(usr, item).isFile()) complete = false;
+        if (complete) return usr;
+
+        log("Устанавливаю обновлённый Rust/Python/Git/JDK toolchain...");
+        File archive = new File(files, "toolchain.tar.gz");
+        download(archive);
+        File stage = new File(files, "toolchain-stage");
+        File stagedUsr = new File(stage, "usr");
+        File backup = new File(files, "usr.previous");
+        deleteTree(stage);
+        deleteTree(backup);
+        if (!stage.mkdirs()) throw new IOException("Не удалось создать временную папку toolchain.");
+        int code = exec(Arrays.asList("/system/bin/tar", "-xzf", archive.getAbsolutePath(),
+                "-C", stage.getAbsolutePath()), null, 30);
+        archive.delete();
+        if (code != 0) {
+            deleteTree(stage);
+            throw new IOException("Не удалось распаковать toolchain (код " + code + ").");
+        }
+        for (String item : required) {
+            if (!new File(stagedUsr, item).isFile()) {
+                deleteTree(stage);
+                throw new IOException("В опубликованном toolchain отсутствует " + item
+                        + ". Перезапусти workflow Build toolchain package.");
+            }
+        }
+        boolean hadOld = usr.exists();
+        if (hadOld && !usr.renameTo(backup)) {
+            deleteTree(stage);
+            throw new IOException("Не удалось сохранить установленный toolchain.");
+        }
+        if (!stagedUsr.renameTo(usr)) {
+            if (hadOld && backup.exists()) backup.renameTo(usr);
+            deleteTree(stage);
+            throw new IOException("Не удалось установить новый toolchain.");
+        }
+        deleteTree(backup);
+        deleteTree(stage);
+        return usr;
+    }
+
     private void buildSelected() {
         if (working || projectTree == null) return;
         working = true;
         run.setEnabled(false);
+        prepareResources.setEnabled(false);
         buildProject.setEnabled(false);
         out.setText("");
         new Thread(() -> {
@@ -161,8 +355,10 @@ public class BuildProbeActivity extends Activity {
                 deleteTree(project);
                 project.mkdirs();
                 log("Копирую исходники проекта в приватное хранилище приложения...");
+                copiedProjectFiles = 0;
+                copiedProjectBytes = 0;
                 String rootId = DocumentsContract.getTreeDocumentId(projectTree);
-                copyDocumentTree(projectTree, rootId, project);
+                copyDocumentTree(projectTree, rootId, project, 0);
                 File manifest = findCargoManifest(project, 0);
                 if (manifest == null) {
                     log("ОШИБКА: Cargo.toml не найден в выбранной папке.");
@@ -198,6 +394,7 @@ public class BuildProbeActivity extends Activity {
                 runOnUiThread(() -> {
                     working = false;
                     run.setEnabled(true);
+                    prepareResources.setEnabled(true);
                     buildProject.setEnabled(projectTree != null);
                 });
             }
@@ -225,7 +422,8 @@ public class BuildProbeActivity extends Activity {
         return null;
     }
 
-    private void copyDocumentTree(Uri tree, String documentId, File destination) throws Exception {
+    private void copyDocumentTree(Uri tree, String documentId, File destination, int depth) throws Exception {
+        if (depth > 32) throw new IOException("Структура проекта глубже 32 уровней.");
         Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, documentId);
         String[] columns = {DocumentsContract.Document.COLUMN_DOCUMENT_ID,
                 DocumentsContract.Document.COLUMN_DISPLAY_NAME, DocumentsContract.Document.COLUMN_MIME_TYPE};
@@ -235,20 +433,37 @@ public class BuildProbeActivity extends Activity {
                 String id = cursor.getString(0);
                 String name = cursor.getString(1);
                 String mime = cursor.getString(2);
-                if (name == null || name.equals(".") || name.equals("..") || name.contains("/") || name.contains("\\"))
-                    continue;
+                if (name == null || name.isEmpty() || name.equals(".") || name.equals("..")
+                        || name.length() > 255 || name.contains("/") || name.contains("\\")
+                        || name.indexOf('\0') >= 0) continue;
                 File child = new File(destination, name);
+                String canonicalRoot = destination.getCanonicalPath() + File.separator;
+                if (!child.getCanonicalPath().startsWith(canonicalRoot)) {
+                    throw new IOException("Недопустимый путь в Cargo-проекте: " + name);
+                }
                 if (DocumentsContract.Document.MIME_TYPE_DIR.equals(mime)) {
                     if (name.equals(".git") || name.equals("target") || name.equals(".gradle") || name.equals(".idea"))
                         continue;
-                    if (child.mkdirs() || child.isDirectory()) copyDocumentTree(tree, id, child);
+                    if (!child.mkdirs() && !child.isDirectory()) {
+                        throw new IOException("Не удалось создать папку проекта: " + name);
+                    }
+                    copyDocumentTree(tree, id, child, depth + 1);
                 } else {
+                    if (++copiedProjectFiles > MAX_PROJECT_FILES) {
+                        throw new IOException("В Cargo-проекте больше 10 000 файлов.");
+                    }
                     Uri fileUri = DocumentsContract.buildDocumentUriUsingTree(tree, id);
-                    try (InputStream in = getContentResolver().openInputStream(fileUri);
-                         FileOutputStream outFile = new FileOutputStream(child)) {
-                        if (in == null) throw new IOException("Не удалось открыть " + name);
-                        byte[] buffer = new byte[65536]; int n;
-                        while ((n = in.read(buffer)) != -1) outFile.write(buffer, 0, n);
+                    InputStream source = getContentResolver().openInputStream(fileUri);
+                    if (source == null) throw new IOException("Не удалось открыть " + name);
+                    try (InputStream in = source; FileOutputStream outFile = new FileOutputStream(child)) {
+                        byte[] buffer = new byte[65536];
+                        for (int n; (n = in.read(buffer)) != -1; ) {
+                            copiedProjectBytes += n;
+                            if (copiedProjectBytes > MAX_PROJECT_BYTES) {
+                                throw new IOException("Cargo-проект больше 1 ГБ.");
+                            }
+                            outFile.write(buffer, 0, n);
+                        }
                     }
                 }
             }
@@ -281,6 +496,8 @@ public class BuildProbeActivity extends Activity {
         if (working) return;
         working = true;
         run.setEnabled(false);
+        prepareResources.setEnabled(false);
+        buildProject.setEnabled(false);
         out.setText("");
         new Thread(() -> {
             try {
@@ -291,14 +508,29 @@ public class BuildProbeActivity extends Activity {
             runOnUiThread(() -> {
                 working = false;
                 run.setEnabled(true);
+                prepareResources.setEnabled(true);
+                buildProject.setEnabled(projectTree != null);
             });
         }, "build-probe").start();
     }
 
-    private void log(String line) {
-        runOnUiThread(() -> out.append(line + "\n"));
-        try (FileOutputStream f = new FileOutputStream(new File(getFilesDir(), "build-probe.log"), true)) {
-            f.write((line + "\n").getBytes(StandardCharsets.UTF_8));
+    private synchronized void log(String line) {
+        String message = line + "\n";
+        runOnUiThread(() -> {
+            if (out == null) return;
+            String current = out.getText().toString();
+            if (current.length() + message.length() > MAX_LOG_CHARS) {
+                current = current.substring(Math.max(0, current.length() - MAX_LOG_CHARS / 2));
+            }
+            out.setText(current + message);
+        });
+        File logFile = new File(getFilesDir(), "build-probe.log");
+        byte[] bytes = message.getBytes(StandardCharsets.UTF_8);
+        boolean append = logFile.isFile() && logFile.length() + bytes.length <= MAX_LOG_FILE;
+        try (FileOutputStream f = new FileOutputStream(logFile, append)) {
+            if (!append) f.write("[старые строки журнала удалены из-за ограничения размера]\n"
+                    .getBytes(StandardCharsets.UTF_8));
+            f.write(bytes);
         } catch (IOException ignored) {
         }
     }
@@ -306,23 +538,11 @@ public class BuildProbeActivity extends Activity {
     private void probe() throws Exception {
         new File(getFilesDir(), "build-probe.log").delete();
         File files = getFilesDir();
-        File usr = new File(files, "usr");
         log("Android " + Build.VERSION.RELEASE + " (API " + Build.VERSION.SDK_INT + "), "
                 + Arrays.toString(Build.SUPPORTED_ABIS));
         log("Свободно: " + files.getUsableSpace() / (1 << 20) + " МБ");
-        if (!new File(usr, "bin/rustc").exists() || !new File(usr, "bin/cargo").exists()) {
-            File tgz = new File(files, "toolchain.tar.gz");
-            download(tgz);
-            log("Распаковываю...");
-            List<String> tar = Arrays.asList("/system/bin/tar", "-xzf", tgz.getPath(), "-C", files.getPath());
-            int code = exec(tar, null);
-            if (code != 0 || !new File(usr, "bin/rustc").exists()) {
-                log("Распаковка не удалась (код " + code + ")");
-                return;
-            }
-            tgz.delete();
-        }
-        log("Компилятор на месте: " + usr);
+        File usr = ensureResourceToolchain(files);
+        log("Полный toolchain готов: Rust, Cargo, Git, Python и Java 25 — " + usr);
         String linker = Build.SUPPORTED_64_BIT_ABIS.length > 0 ? "/system/bin/linker64" : "/system/bin/linker";
         new File(files, "home").mkdirs();
         new File(files, "tmp").mkdirs();
@@ -399,45 +619,83 @@ public class BuildProbeActivity extends Activity {
     }
 
     private int exec(List<String> command, Map<String, String> env) throws Exception {
+        return exec(command, env, 30);
+    }
+
+    private int exec(List<String> command, Map<String, String> env, long timeoutMinutes) throws Exception {
         ProcessBuilder pb = new ProcessBuilder(command).redirectErrorStream(true);
         if (env != null) pb.environment().putAll(env);
         Process p = pb.start();
-        try (BufferedReader r = new BufferedReader(new InputStreamReader(p.getInputStream(), StandardCharsets.UTF_8))) {
-            String line;
-            while ((line = r.readLine()) != null) log(line);
-        }
-        if (!p.waitFor(30, TimeUnit.MINUTES)) {
-            p.destroyForcibly();
-            log("Слишком долго, остановил");
+        Thread reader = new Thread(() -> {
+            try (BufferedReader r = new BufferedReader(new InputStreamReader(
+                    p.getInputStream(), StandardCharsets.UTF_8))) {
+                for (String line; (line = r.readLine()) != null; ) log(line);
+            } catch (IOException e) {
+                log("Не удалось прочитать вывод процесса: " + e.getMessage());
+            }
+        }, "native-process-output");
+        reader.start();
+        boolean completed = p.waitFor(timeoutMinutes, TimeUnit.MINUTES);
+        if (!completed) {
+            p.destroy();
+            if (!p.waitFor(5, TimeUnit.SECONDS)) p.destroyForcibly();
+            try { p.getInputStream().close(); } catch (IOException ignored) {}
+            log("Превышено время ожидания (" + timeoutMinutes + " мин.), процесс остановлен.");
+            reader.join(2000);
             return -1;
         }
+        reader.join(10000);
         return p.exitValue();
     }
 
     private void download(File target) throws Exception {
-        log("Скачиваю компилятор...");
+        log("Скачиваю Rust/Python/Git/JDK toolchain...");
+        File part = new File(target.getParentFile(), target.getName() + ".part");
         HttpURLConnection c = (HttpURLConnection) new URL(PACKAGE_URL).openConnection();
         c.setConnectTimeout(20000);
         c.setReadTimeout(60000);
         c.setRequestProperty("User-Agent", "TNLOM-android");
-        if (c.getResponseCode() != 200) {
-            throw new IOException("HTTP " + c.getResponseCode()
-                    + (c.getResponseCode() == 404 ? ": пакет не опубликован, запусти Build toolchain package в Actions" : ""));
-        }
-        long total = c.getContentLengthLong(), got = 0, next = 0;
-        try (InputStream in = c.getInputStream(); FileOutputStream f = new FileOutputStream(target)) {
-            byte[] buf = new byte[1 << 16];
-            int n;
-            while ((n = in.read(buf)) > 0) {
-                f.write(buf, 0, n);
-                got += n;
-                if (total > 0 && got * 100 / total >= next) {
-                    log("  " + next + "% (" + got / (1 << 20) + " МБ)");
-                    next += 10;
+        try {
+            int code = c.getResponseCode();
+            if (code != 200) {
+                throw new IOException("HTTP " + code
+                        + (code == 404 ? ": пакет не опубликован. Перезапусти workflow Build toolchain package в Actions." : ""));
+            }
+            long total = c.getContentLengthLong(), got = 0, next = 0;
+            final long max = 2L << 30;
+            if (total > max) throw new IOException("Toolchain больше допустимых 2 ГБ.");
+            if (total > 0 && target.getParentFile().getUsableSpace() < total + (256L << 20)) {
+                throw new IOException("Не хватает свободного места для загрузки и распаковки toolchain.");
+            }
+            try (InputStream in = c.getInputStream(); FileOutputStream f = new FileOutputStream(part)) {
+                byte[] buf = new byte[1 << 16];
+                int n;
+                while ((n = in.read(buf)) != -1) {
+                    got += n;
+                    if (got > max || (total > 0 && got > total)) throw new IOException("Размер toolchain превышает ожидаемый.");
+                    f.write(buf, 0, n);
+                    if (total > 0 && got * 100 / total >= next) {
+                        log("  " + next + "% (" + got / (1 << 20) + " МБ)");
+                        next += 10;
+                    }
                 }
             }
+            if (total > 0 && got != total) throw new IOException("Toolchain скачан не полностью.");
+        } catch (Exception e) {
+            part.delete();
+            throw e;
+        } finally {
+            c.disconnect();
         }
-        verifyToolchainDigest(target);
+        verifyToolchainDigest(part);
+        if (target.exists() && !target.delete()) {
+            part.delete();
+            throw new IOException("Не удалось заменить старый архив toolchain.");
+        }
+        if (!part.renameTo(target)) {
+            part.delete();
+            throw new IOException("Не удалось сохранить архив toolchain.");
+        }
     }
 
     private void verifyToolchainDigest(File archive) throws Exception {
@@ -445,19 +703,28 @@ public class BuildProbeActivity extends Activity {
         c.setConnectTimeout(20000);
         c.setReadTimeout(30000);
         c.setRequestProperty("User-Agent", "TNLOM-android");
-        if (c.getResponseCode() != 200) {
-            archive.delete();
-            throw new IOException("SHA-256 файл не опубликован. Перезапусти workflow Build toolchain package.");
-        }
         String expected;
-        try (BufferedReader reader = new BufferedReader(new InputStreamReader(c.getInputStream(), StandardCharsets.UTF_8))) {
-            expected = reader.readLine();
+        try {
+            int code = c.getResponseCode();
+            if (code != 200) {
+                archive.delete();
+                throw new IOException("SHA-256 файл не опубликован. Перезапусти workflow Build toolchain package.");
+            }
+            try (BufferedReader reader = new BufferedReader(new InputStreamReader(c.getInputStream(), StandardCharsets.UTF_8))) {
+                expected = reader.readLine();
+            }
+        } finally {
+            c.disconnect();
         }
         if (expected == null) {
             archive.delete();
             throw new IOException("Пустой SHA-256 файл toolchain");
         }
         expected = expected.trim().split("\\s+")[0].toLowerCase(java.util.Locale.ROOT);
+        if (!expected.matches("[0-9a-f]{64}")) {
+            archive.delete();
+            throw new IOException("Некорректный SHA-256 манифест toolchain.");
+        }
         MessageDigest md = MessageDigest.getInstance("SHA-256");
         try (InputStream in = new java.io.FileInputStream(archive)) {
             byte[] buffer = new byte[65536]; int n;
