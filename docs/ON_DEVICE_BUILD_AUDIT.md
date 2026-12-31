@@ -42,7 +42,7 @@
 
 ### Игровые ресурсы
 
-`phone/prepare_on_phone.py` фиксирует `MC = "26.3"` и конкретный commit Horizon. Скрипт работает через Termux и собирает `horizon-prepare` для подготовки ресурсов. Это не APK build и не универсальный менеджер версий.
+`phone/prepare_on_phone.py` получает версии из официального Mojang manifest (по умолчанию выбирает последнюю release-версию, либо принимает `--version`) и проверяет client JAR по Mojang SHA-1. Commit Horizon остаётся закреплённым отдельно; фактическая совместимость выбранной версии проверяется сборкой и запуском `horizon-prepare`. Это не APK build и не универсальный менеджер версий.
 
 ### Horizon Mirror
 

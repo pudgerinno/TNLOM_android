@@ -74,7 +74,6 @@ import java.util.zip.ZipInputStream;
 
 /** Start screen in the look of the desktop TNLOM: pages for the game, mods, profile, settings, log. */
 public class LauncherActivity extends Activity {
-    private static final String VERSION = "26.3";
     private static final int PICK_ZIP = 1;
     private static final int PICK_MOD = 2;
     private static final int PICK_PACK = 3;
@@ -92,6 +91,24 @@ public class LauncherActivity extends Activity {
     private static final int WARN = 0xFFFBBF24, BAD = 0xFFF87171;
 
     private final File shared = new File(Environment.getExternalStorageDirectory(), "Horizon");
+
+    /** Active Minecraft resource version. The last imported/installed version wins. */
+    private String minecraftVersion() {
+        String saved = prefs == null ? null : prefs.getString("minecraftVersion", null);
+        if (saved != null && saved.matches("[A-Za-z0-9._-]+")
+                && new File(shared, saved + "/horizon-resources.json").isFile()) return saved;
+        File[] entries = shared.listFiles();
+        if (entries != null) {
+            for (File entry : entries) {
+                if (entry.isDirectory() && entry.getName().matches("[A-Za-z0-9._-]+")
+                        && new File(entry, "horizon-resources.json").isFile()) {
+                    if (prefs != null) prefs.edit().putString("minecraftVersion", entry.getName()).apply();
+                    return entry.getName();
+                }
+            }
+        }
+        return null;
+    }
     private SharedPreferences prefs;
     private int[] c;
     private int page;
@@ -232,12 +249,13 @@ public class LauncherActivity extends Activity {
         words.setPadding(dp(16), 0, 0, 0);
         words.addView(text("MINECRAFT НА RUST", 11, 0xCCFFFFFF, true));
         words.addView(text("Horizon", 34, 0xFFFFFFFF, true));
-        words.addView(text("Нативный клиент " + VERSION + " на Vulkan", 13, 0xDDFFFFFF, false));
+        words.addView(text("Нативный клиент " + (minecraftVersion() == null ? "не выбрана" : minecraftVersion()) + " на Vulkan", 13, 0xDDFFFFFF, false));
         hero.addView(words);
         add(content, hero, LinearLayout.LayoutParams.WRAP_CONTENT, 0);
 
         boolean allowed = hasAccess();
-        boolean ready = allowed && new File(shared, VERSION + "/horizon-resources.json").isFile();
+        String version = minecraftVersion();
+        boolean ready = allowed && version != null;
         LinearLayout who = card();
         LinearLayout line = new LinearLayout(this);
         line.setGravity(Gravity.CENTER_VERTICAL);
@@ -251,11 +269,11 @@ public class LauncherActivity extends Activity {
         who2.setPadding(dp(14), 0, 0, 0);
         who2.addView(text(shownName, 18, TEXT, true));
         String server = prefs.getString("server", "");
-        who2.addView(text("Версия " + VERSION + (server.isEmpty() ? "" : " · сервер " + server), 13, MUTED, false));
+        who2.addView(text("Версия " + (version == null ? "не выбрана" : version) + (server.isEmpty() ? "" : " · сервер " + server), 13, MUTED, false));
         line.addView(who2);
         who.addView(line);
         status = text(importing ? "Распаковываю..." : !allowed ? "Нужен доступ ко всем файлам"
-                : ready ? "Всё готово к запуску" : "Нет ресурсов: импортируй Horizon-" + VERSION + ".zip",
+                : ready ? "Всё готово к запуску" : "Нет ресурсов: импортируй ZIP любой версии Minecraft",
                 13, ready && !importing ? OK : WARN, true);
         status.setPadding(0, dp(12), 0, 0);
         who.addView(status);
@@ -270,6 +288,43 @@ public class LauncherActivity extends Activity {
         Button resources = half(pair, "Импорт ресурсов", v -> pickZip());
         enable(resources, allowed && !importing);
         add(content, pair, LinearLayout.LayoutParams.WRAP_CONTENT, 4);
+        Button downloadResources = primary(content, "↓   Скачать ресурсы", v -> downloadResources(), 54);
+        enable(downloadResources, allowed && !importing);
+    }
+
+    private void downloadResources() {
+        if (!hasAccess()) {
+            requestAccess();
+            return;
+        }
+        if (importing) return;
+        final String selectedVersion = minecraftVersion();
+        if (selectedVersion == null) {
+            toast("Сначала импортируй ZIP ресурсов нужной версии Minecraft");
+            return;
+        }
+        importing = true;
+        show(HOME);
+        if (status != null) status.setText("Подключаюсь к каталогу ресурсов...");
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        new Thread(() -> {
+            String error = null;
+            try {
+                Resources.downloadAndInstall(shared, selectedVersion, done -> runOnUiThread(() -> {
+                    if (status != null) status.setText("Скачано " + sizeText(done));
+                }));
+            } catch (IOException | RuntimeException e) {
+                error = String.valueOf(e.getMessage());
+            }
+            String failed = error;
+            runOnUiThread(() -> {
+                importing = false;
+                getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                show(page);
+                if (failed != null) toast("Загрузка ресурсов не удалась: " + failed);
+                else toast("Ресурсы Minecraft " + selectedVersion + " установлены");
+            });
+        }).start();
     }
 
     private void modsPage() {
@@ -945,6 +1000,9 @@ public class LauncherActivity extends Activity {
     private List<Versions.Build> builds;
     private String buildsError;
     private boolean buildsLoading;
+    private String selectedHorizonTag() {
+        return prefs == null ? null : prefs.getString("selectedHorizonTag", null);
+    }
 
     /** The Horizon this APK was built from, as the workflow wrote it: label, then commit. */
     private String[] installedBuild() {
@@ -961,15 +1019,41 @@ public class LauncherActivity extends Activity {
     }
 
     private void versionsPage() {
-        title("Версии Horizon", "Список релизов из " + Versions.MIRROR
-                + ". Выбери версию: GitHub Actions проверит совместимость Android-патча перед сборкой APK.");
+        title("Версии Horizon", "Выбери сборку Horizon из " + Versions.MIRROR
+                + ". Выбранная версия сохранится и будет передана в GitHub Actions для сборки APK.");
         String[] now = installedBuild();
-        LinearLayout here = card();
-        here.addView(text("Установлено", 12, MUTED, false));
-        here.addView(text(now[0], 16, TEXT, true));
-        if (!now[1].isEmpty()) here.addView(text("коммит " + now[1].substring(0, Math.min(10, now[1].length())), 12, MUTED, false));
-        // card() already attaches the view to content; do not add it a second time.
-        button(content, "Обновить список", v -> {
+        String selectedTag = prefs.getString("selectedHorizonTag", "");
+
+        LinearLayout installed = card();
+        installed.addView(text("Установленная версия Horizon", 12, MUTED, false));
+        installed.addView(text(now[0], 16, TEXT, true));
+        if (!now[1].isEmpty()) installed.addView(text("коммит "
+                + now[1].substring(0, Math.min(10, now[1].length())), 12, MUTED, false));
+
+        LinearLayout selected = card();
+        selected.addView(text("Выбрано для сборки", 12, MUTED, false));
+        selected.addView(text(selectedTag.isEmpty() ? "Версия не выбрана" : selectedTag,
+                16, selectedTag.isEmpty() ? WARN : OK, true));
+        if (!selectedTag.isEmpty()) {
+            button(selected, "Собрать выбранную версию", v -> {
+                Versions.Build chosen = null;
+                if (builds != null) for (Versions.Build item : builds)
+                    if (selectedTag.equals(item.tag)) { chosen = item; break; }
+                if (chosen == null || chosen.commit == null) {
+                    toast("Выбранный релиз больше недоступен или не содержит commit hash. Обнови список.");
+                    return;
+                }
+                getSystemService(ClipboardManager.class).setPrimaryClip(
+                        ClipData.newPlainText("horizon_version", chosen.tag));
+                toast("Версия скопирована. В GitHub Actions нажми Run workflow и вставь её в horizon_version.");
+                startActivity(new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(
+                        "https://github.com/pudgerinno/TNLOM_android/actions/workflows/android.yml")));
+            });
+            button(selected, "Открыть готовые APK", v -> startActivity(new Intent(Intent.ACTION_VIEW,
+                    android.net.Uri.parse("https://github.com/pudgerinno/TNLOM_android/releases"))));
+        }
+
+        button(content, "Обновить список версий", v -> {
             builds = null;
             buildsError = null;
             show(VERSIONS);
@@ -1000,36 +1084,32 @@ public class LauncherActivity extends Activity {
             return;
         }
         if (builds.isEmpty()) content.addView(text("В зеркале пока нет релизов.", 14, MUTED, false));
+        content.addView(text("Доступные версии Horizon", 14, TEXT, true));
         for (Versions.Build b : builds) {
-            boolean here2 = b.tag.equals(now[0]) || (b.commit != null && now[1].startsWith(b.commit));
+            boolean installedBuild = b.tag.equals(now[0]) || (b.commit != null && now[1].startsWith(b.commit));
+            boolean isSelected = b.tag.equals(selectedTag);
             LinearLayout box = card();
             box.addView(text(b.tag, 15, TEXT, true));
             String meta = b.date + (b.nightly ? " · nightly" : "")
                     + (b.commit == null ? " · без коммита в имени" : " · коммит " + b.commit);
             box.addView(text(meta, 12, MUTED, false));
-            if (here2) {
-                box.addView(text("Эта версия установлена", 13, OK, true));
-            } else if (b.commit == null) {
-                box.addView(text("В теге нет хеша исходного коммита: автоматическая сборка невозможна.", 13, WARN, false));
+            if (installedBuild) box.addView(text("Эта версия установлена", 13, OK, true));
+            if (isSelected) box.addView(text("Выбрана для сборки", 13, OK, true));
+            if (b.commit == null) {
+                box.addView(text("В теге нет хеша исходного коммита — выбрать для сборки нельзя.", 13, WARN, false));
             } else {
                 if (!Versions.patched(b.commit)) {
-                    box.addView(text("Совместимость Android-патча ещё не подтверждена. GitHub Actions проверит патч и остановит сборку, если он не подходит.", 13, WARN, false));
+                    box.addView(text("Совместимость Android-патча ещё не подтверждена. Она будет проверена при сборке.",
+                            13, WARN, false));
                 }
-                button(box, "Проверить совместимость и открыть сборку", v -> {
-                    getSystemService(ClipboardManager.class)
-                            .setPrimaryClip(ClipData.newPlainText("horizon_version", b.tag));
-                    android.widget.Toast.makeText(this,
-                            "Тег скопирован. В Actions нажми Run workflow и вставь его в поле версии",
-                            android.widget.Toast.LENGTH_LONG).show();
-                    startActivity(new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(
-                            "https://github.com/pudgerinno/TNLOM_android/actions/workflows/android.yml")));
+                button(box, isSelected ? "Выбрано" : "Выбрать эту версию", v -> {
+                    prefs.edit().putString("selectedHorizonTag", b.tag).apply();
+                    show(VERSIONS);
                 });
             }
-            // card() already attaches each release card to content.
         }
-        content.addView(text("Для неизвестных коммитов выполняется предварительная проверка применимости патча. "
-                + "Это не означает, что каждая версия уже поддерживается: несовместимый патч остановит сборку, "
-                + "а установленный APK останется без изменений.", 12, MUTED, false));
+        content.addView(text("После выбора нажми «Собрать выбранную версию». GitHub Actions проверит применимость Android-патча, соберёт APK и опубликует его в Releases. Если патч несовместим, сборка остановится; установленная версия приложения не изменится.",
+                12, MUTED, false));
     }
 
     private void logPage() {
@@ -1680,14 +1760,30 @@ public class LauncherActivity extends Activity {
                 }
             }
         }
-        File fresh = new File(temp, VERSION);
-        if (!new File(fresh, "horizon-resources.json").isFile()) {
-            delete(temp);
-            throw new IOException("в архиве нет " + VERSION + "/horizon-resources.json");
+        File[] roots = temp.listFiles();
+        File fresh = null;
+        String version = null;
+        if (roots != null) {
+            for (File candidate : roots) {
+                if (candidate.isDirectory() && candidate.getName().matches("[A-Za-z0-9._-]+")
+                        && new File(candidate, "horizon-resources.json").isFile()) {
+                    fresh = candidate;
+                    version = candidate.getName();
+                    break;
+                }
+            }
         }
-        File target = new File(shared, VERSION);
+        if (fresh == null) {
+            delete(temp);
+            throw new IOException("в архиве не найдена папка версии с horizon-resources.json");
+        }
+        File target = new File(shared, version);
         delete(target);
         if (!fresh.renameTo(target)) throw new IOException("не переименовать " + fresh);
+        prefs.edit().putString("minecraftVersion", version).apply();
+        try (FileOutputStream selected = new FileOutputStream(new File(shared, "current-version.txt"))) {
+            selected.write(version.getBytes(StandardCharsets.UTF_8));
+        }
         delete(temp);
     }
 

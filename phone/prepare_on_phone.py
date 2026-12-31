@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 """Готовит ресурсы Horizon прямо на телефоне, в Termux. ПК не нужен.
 
-Нужна твоя копия Minecraft 26.3: установи и один раз запусти эту версию в лаунчере
-на телефоне (FCL, Pojav, Zalith) со своим аккаунтом Microsoft.
+Нужна твоя копия выбранной версии Minecraft: установи и один раз запусти её
+в лаунчере на телефоне (FCL, Pojav, Zalith) со своим аккаунтом Microsoft.
+Без --version используется последняя release-версия из официального Mojang manifest.
 
   termux-setup-storage
   pkg install -y python
-  python /sdcard/Download/prepare_on_phone.py [путь к папке .minecraft]
+  python /sdcard/Download/prepare_on_phone.py [--version VERSION] [путь к .minecraft] [--zip]
 """
+import argparse
 import hashlib
 import json
 import os
@@ -15,9 +17,10 @@ import shutil
 import subprocess
 import sys
 import urllib.request
+import zipfile
 from pathlib import Path
 
-MC = "26.3"
+MOJANG_MANIFEST = "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json"
 COMMIT = "d9d51e873915f3897c870f2ef2ea2e9e025f2ce1"  # тот же, что у APK
 REPO = "https://github.com/horizon-rust/horizon"
 WORK = Path.home() / "horizon-phone"
@@ -50,10 +53,10 @@ def fetch(url, path, digest):
     part.replace(path)
 
 
-def find_minecraft(client_sha1):
-    """Папка .minecraft с настоящим client.jar нужной версии."""
-    if len(sys.argv) > 1:
-        candidates = [Path(sys.argv[1])]
+def find_minecraft(version, client_sha1, supplied_path=None):
+    """Папка .minecraft с настоящим client.jar выбранной версии."""
+    if supplied_path:
+        candidates = [Path(supplied_path)]
     else:
         candidates = [Path(p) for p in (
             "/sdcard/FCL/.minecraft",
@@ -64,14 +67,14 @@ def find_minecraft(client_sha1):
             "/sdcard/Horizon/.minecraft",
         )]
     for mc in candidates:
-        jar = mc / "versions" / MC / f"{MC}.jar"
+        jar = mc / "versions" / version / f"{version}.jar"
         try:
             if jar.is_file() and sha1(jar) == client_sha1 and (mc / "assets" / "indexes").is_dir():
                 return mc
         except OSError:
             pass
     sys.exit(
-        f"Не нашёл .minecraft с версией {MC}. Если лаунчер хранит игру в Android/data, "
+        f"Не нашёл .minecraft с версией {version}. Если лаунчер хранит игру в Android/data, "
         "Termux туда не пустят: скопируй папку .minecraft файловым менеджером в /sdcard/Download/ "
         "и запусти скрипт снова (или передай путь аргументом)."
     )
@@ -81,6 +84,28 @@ def main():
     if "com.termux" not in os.environ.get("PREFIX", ""):
         sys.exit("Этот скрипт запускается только в Termux на телефоне.")
     run("pkg", "install", "-y", "git", "rust", "openjdk-25")
+
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--version", help="Minecraft version ID from Mojang manifest")
+    parser.add_argument("--zip", action="store_true", help="also create Horizon-VERSION.zip")
+    parser.add_argument("minecraft_dir", nargs="?", help="path to the .minecraft directory")
+    args = parser.parse_args()
+
+    with urllib.request.urlopen(MOJANG_MANIFEST, timeout=60) as response:
+        manifest = json.load(response)
+    releases = [item for item in manifest.get("versions", []) if item.get("type") == "release"]
+    if not releases:
+        sys.exit("Официальный Mojang manifest не содержит release-версий.")
+    version_entry = next((item for item in releases if item["id"] == args.version), None) if args.version else releases[0]
+    if args.version and version_entry is None:
+        sys.exit(f"Версия {args.version} отсутствует в официальном Mojang manifest.")
+    version_id = version_entry["id"]
+    version_json = WORK / f"{version_id}.json"
+    fetch(version_entry["url"], version_json, version_entry["sha1"])
+    meta = json.loads(version_json.read_text(encoding="utf-8"))
+    client_meta = meta.get("downloads", {}).get("client")
+    if not client_meta:
+        sys.exit(f"В метаданных Mojang нет client JAR для {version_id}.")
 
     WORK.mkdir(exist_ok=True)
     if not (SRC / ".git").is_dir():
@@ -98,16 +123,11 @@ def main():
         "Err(fs::TryLockError::Error(e)) if e.kind() == std::io::ErrorKind::Unsupported => {}\n        " + old,
     ))
 
-    lock = json.loads((SRC / "research-lock.json").read_text())["minecraft"]
-    mc_dir = find_minecraft(lock["client_sha1"])
-    print("Minecraft:", mc_dir)
+    mc_dir = find_minecraft(version_id, client_meta["sha1"], args.minecraft_dir)
+    print("Minecraft:", version_id, mc_dir)
 
-    # Официальный JSON версии, server.jar и библиотеки берутся с серверов Mojang.
-    version = WORK / f"{MC}.json"
-    manifest_sha = lock["manifest_sha1"]
-    fetch(f"https://piston-meta.mojang.com/v1/packages/{manifest_sha}/{MC}.json", version, manifest_sha)
-    meta = json.loads(version.read_text())
-    server = WORK / "server.jar"
+    # Server JAR and libraries are fetched and SHA-1 checked against Mojang metadata.
+    server = WORK / f"server-{version_id}.jar"
     fetch(meta["downloads"]["server"]["url"], server, meta["downloads"]["server"]["sha1"])
 
     libraries = WORK / "libraries"
@@ -133,19 +153,27 @@ def main():
         del env["JAVA_HOME"]  # тогда horizon-prepare найдёт java в PATH
     run("cargo", "build", "--release", "-p", "horizon-prepare", cwd=SRC, env=env)
 
-    out = WORK / MC
+    out = WORK / version_id
     run(SRC / "target/release/horizon-prepare", "--prepare", "--root", SRC,
-        "--minecraft-dir", mc_dir, "--version-json", version,
-        "--client-jar", mc_dir / "versions" / MC / f"{MC}.jar",
+        "--minecraft-dir", mc_dir, "--version-json", version_json,
+        "--client-jar", mc_dir / "versions" / version_id / f"{version_id}.jar",
         "--libraries-dir", libraries, "--assets-dir", mc_dir / "assets",
         "--server-jar", server, "--output", out, cwd=SRC, env=env)
 
     print("Копирую в /sdcard/Horizon ...")
-    target = SHARED / MC
+    target = SHARED / version_id
     shutil.rmtree(target, ignore_errors=True)
     # copyfile: на общей памяти Android нельзя менять права файлов
     shutil.copytree(out, target, copy_function=shutil.copyfile,
                     ignore=shutil.ignore_patterns(".horizon-prepare.lock"))
+    if args.zip:
+        archive = SHARED / f"Horizon-{version_id}.zip"
+        print(f"Создаю архив {archive} ...")
+        with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as z:
+            for file in sorted(target.rglob("*")):
+                if file.is_file() and file.name != ".horizon-prepare.lock":
+                    z.write(file, (Path(version_id) / file.relative_to(target)).as_posix())
+        print(f"Архив готов: {archive} ({archive.stat().st_size} байт)")
     run("termux-wake-unlock")
     print("Готово. Открой Horizon и нажми «Играть».")
 

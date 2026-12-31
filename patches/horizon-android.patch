@@ -140,14 +140,14 @@ new file mode 100644
 index 0000000000..b5d255c949
 --- /dev/null
 +++ b/crates/horizon-android/src/lib.rs
-@@ -0,0 +1,83 @@
+@@ -0,0 +1,92 @@
 +//! NativeActivity entry. Android starts `android_main` on its own thread;
 +//! it hands the app to winit's event loop (via `horizon_client::platform_loop`)
 +//! and runs the normal game entry.
 +//!
 +//! Where things live on the phone:
 +//! - game data and saves: the app's private files dir (`HORIZON_HOME`);
-+//! - prepared resources: `/sdcard/Horizon/26.3` (see README);
++//! - prepared resources: `/sdcard/Horizon/<minecraft-version>` (see README);
 +//! - extra launch arguments: first line of `/sdcard/Horizon/args.txt`, if any.
 +
 +#![cfg(target_os = "android")]
@@ -212,8 +212,17 @@ index 0000000000..b5d255c949
 +        .ok()
 +        .and_then(|t| t.lines().next().map(str::to_owned))
 +        .unwrap_or_default();
++    let version = std::fs::read_to_string(format!("{SHARED}/current-version.txt"))
++        .ok()
++        .map(|value| value.trim().to_owned())
++        .filter(|value| !value.is_empty() && value.chars().all(|c| c.is_ascii_alphanumeric() || ".-_".contains(c)))
++        .unwrap_or_default();
++    if version.is_empty() {
++        eprintln!("No Minecraft resource version selected. Import a version-specific Horizon ZIP first.");
++        std::process::exit(1);
++    }
 +    let args = format!(
-+        "--resources {SHARED}/26.3 --game-dir {} {extra}",
++        "--resources {SHARED}/{version} --game-dir {} {extra}",
 +        files.join("game").display()
 +    );
 +    // SAFETY: as above.
