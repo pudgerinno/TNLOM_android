@@ -26,8 +26,9 @@ final class Resources {
 
     private Resources() {}
 
-    static void downloadAndInstall(File shared, String version, LongConsumer progress) throws IOException {
-        String tag = "resources-" + version;
+    static void downloadAndInstall(File shared, String horizonCommit, LongConsumer progress) throws IOException {
+        if (horizonCommit == null || !horizonCommit.matches("[0-9a-fA-F]{40}")) throw new IOException("неизвестный коммит Horizon в APK");
+        String tag = "resources-horizon-" + horizonCommit.toLowerCase(Locale.ROOT);
         String base = "https://github.com/" + REPOSITORY + "/releases/download/" + tag + "/";
         final JSONObject manifest;
         try {
@@ -35,11 +36,13 @@ final class Resources {
         } catch (org.json.JSONException e) {
             throw new IOException("не удалось прочитать manifest ресурсов", e);
         }
-        if (!version.equals(manifest.optString("version"))) throw new IOException("версия ресурсов не совпадает с " + version);
+        if (!horizonCommit.equalsIgnoreCase(manifest.optString("horizon_commit"))) throw new IOException("ресурсы собраны для другого коммита Horizon");
+        String version = manifest.optString("minecraft_version");
+        if (!version.matches("[A-Za-z0-9._-]+")) throw new IOException("в manifest отсутствует версия Minecraft");
         String filename = manifest.optString("file");
         String expectedHash = manifest.optString("sha256").toLowerCase(Locale.ROOT);
         long expectedSize = manifest.optLong("size", -1);
-        if (!filename.equals("Horizon-" + version + ".zip") || !expectedHash.matches("[0-9a-f]{64}")
+        if (!filename.equals("Horizon-" + horizonCommit + ".zip") || !expectedHash.matches("[0-9a-f]{64}")
                 || expectedSize <= 0 || expectedSize > MAX_ARCHIVE) {
             throw new IOException("неверный manifest ресурсов");
         }

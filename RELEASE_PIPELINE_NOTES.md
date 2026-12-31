@@ -1,27 +1,24 @@
 # Release pipeline notes
 
-## Resource preparation in GitHub Actions
+## Horizon-specific resource preparation
 
 - Workflow: `.github/workflows/prepare-resources.yml`
-- CI entry point: `ci/prepare_resources.py`
-- Minecraft version catalog: official Mojang `version_manifest_v2.json` (fetched on each run)
-- Required repository variable: `VANILLA_DATA_REPO` (`OWNER/PRIVATE_REPO`)
-- Required repository secret: `VANILLA_DATA_TOKEN` (read-only access to that private repository)
-- Private dataset layout: `.minecraft` root with `versions/<version>/<version>.jar`, `assets/indexes/`, and `assets/objects/`.
+- Horizon version catalog: GitHub Releases in `pudgerinno/TNLOM-horizon-mirror`
+- Resource preparation: `ci/prepare_resources.py`
+- Private Minecraft data: `VANILLA_DATA_REPO` + `VANILLA_DATA_TOKEN`
 
-The workflow resolves versions from Mojang's official manifest. `all` selects every official release version for which the private dataset contains a client JAR; an explicit comma-separated list may select any version present in the manifest and dataset. There is no project-side Minecraft version allowlist and no `research-lock.json` version gate.
+Run the workflow with a Horizon mirror release tag (or leave it blank for the latest mirror release). CI resolves the tag to the exact upstream Horizon commit, checks out that commit, and probes available official Minecraft release versions from newest to oldest. It attempts to build `horizon-prepare` and prepare resources against each Minecraft version present in the private dataset. The first successful preparation is the automatically selected compatible resource set. No Minecraft version or resource schema is hard-coded.
 
-For each selected version, the CI script fetches that version's metadata using the manifest URL and SHA-1, verifies the private client JAR against Mojang's `downloads.client.sha1`, then verifies the server JAR and each downloaded library against their Mojang SHA-1 values. It builds the pinned Horizon checkout and runs `horizon-prepare` for the selected version. The pinned Horizon commit is tested separately: a version is considered compatible only if the actual build and prepare invocation succeeds. The Horizon commit does not restrict which Minecraft versions are discovered or selected in advance.
-
-Each successful version produces `Horizon-<version>.zip`, a SHA-256 manifest and checksum file, then publishes a separate GitHub Release tagged `resources-<version>`. The release asset layout remains compatible with `android/.../Resources.java`.
+The published release is tagged `resources-horizon-<full Horizon commit>`. Its `manifest.json` binds the archive name, SHA-256, byte size, exact Horizon commit, automatically detected Minecraft version, and resource schema. Android derives the Horizon commit from the APK's bundled `horizon_version.txt`, downloads only the matching resource release, validates the manifest and SHA-256, then installs the detected Minecraft resource folder. The Minecraft version remains internal metadata; users do not choose it.
 
 ## Required setup
 
-1. Create a private repository containing the owner's own Minecraft files. Include `versions/<version>/<version>.jar` and `assets/indexes/`, `assets/objects/`.
-2. Add repository variable `VANILLA_DATA_REPO` with `OWNER/PRIVATE_REPO`.
-3. Add repository secret `VANILLA_DATA_TOKEN`, a fine-grained PAT with read-only access to that private repository.
-4. Do not add game files to the public TNLOM repository.
+1. Private repository containing owner-provided Minecraft files with `versions/<version>/<version>.jar`, `assets/indexes/`, and `assets/objects/`.
+2. Repository variable `VANILLA_DATA_REPO` (`OWNER/PRIVATE_REPO`).
+3. Repository secret `VANILLA_DATA_TOKEN`, a fine-grained token with read-only access to that repository.
 
-## Notes
+Only publish game resources where the applicable game-data license permits redistribution. Android downloads public GitHub Release assets.
 
-The `all` selection is limited to official release versions actually present in the private dataset, not every historical version in Mojang's catalog. Versions that fail the pinned preparer's real build/prepare compatibility check fail their own matrix job. ZIPs contain prepared resources, so publish them only where the applicable game-data license permits distribution. If Releases are private, Android download authentication must also be added; the current launcher downloader expects public GitHub Release assets.
+## Android builds
+
+`.github/workflows/android.yml` accepts a Horizon mirror release tag or commit hash, checks out the matching upstream source, applies the Android patch, and bundles the Java 25 ARM64 runtime. Patch compatibility remains enforced by `git apply --check` and the winit lockfile check. The Android JRE/runtime pipeline is unchanged.

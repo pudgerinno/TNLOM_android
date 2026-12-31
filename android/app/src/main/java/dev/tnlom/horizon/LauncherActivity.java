@@ -273,7 +273,7 @@ public class LauncherActivity extends Activity {
         line.addView(who2);
         who.addView(line);
         status = text(importing ? "Распаковываю..." : !allowed ? "Нужен доступ ко всем файлам"
-                : ready ? "Всё готово к запуску" : "Нет ресурсов: импортируй ZIP любой версии Minecraft",
+                : ready ? "Всё готово к запуску" : "Нет совместимых ресурсов Horizon: скачай или импортируй архив",
                 13, ready && !importing ? OK : WARN, true);
         status.setPadding(0, dp(12), 0, 0);
         who.addView(status);
@@ -298,9 +298,10 @@ public class LauncherActivity extends Activity {
             return;
         }
         if (importing) return;
-        final String selectedVersion = minecraftVersion();
-        if (selectedVersion == null) {
-            toast("Сначала импортируй ZIP ресурсов нужной версии Minecraft");
+        final String[] build = installedBuild();
+        final String horizonCommit = build.length > 1 ? build[1] : "";
+        if (!horizonCommit.matches("[0-9a-fA-F]{40}")) {
+            toast("Не удалось определить коммит Horizon, для которого собран APK");
             return;
         }
         importing = true;
@@ -310,7 +311,7 @@ public class LauncherActivity extends Activity {
         new Thread(() -> {
             String error = null;
             try {
-                Resources.downloadAndInstall(shared, selectedVersion, done -> runOnUiThread(() -> {
+                Resources.downloadAndInstall(shared, horizonCommit, done -> runOnUiThread(() -> {
                     if (status != null) status.setText("Скачано " + sizeText(done));
                 }));
             } catch (IOException | RuntimeException e) {
@@ -322,7 +323,7 @@ public class LauncherActivity extends Activity {
                 getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
                 show(page);
                 if (failed != null) toast("Загрузка ресурсов не удалась: " + failed);
-                else toast("Ресурсы Minecraft " + selectedVersion + " установлены");
+                else toast("Совместимые ресурсы Horizon установлены");
             });
         }).start();
     }
@@ -1049,6 +1050,13 @@ public class LauncherActivity extends Activity {
                 startActivity(new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(
                         "https://github.com/pudgerinno/TNLOM_android/actions/workflows/android.yml")));
             });
+            button(selected, "Подготовить совместимые ресурсы", v -> {
+                getSystemService(ClipboardManager.class).setPrimaryClip(
+                        ClipData.newPlainText("horizon_version", selectedTag));
+                toast("Тег скопирован. Запусти workflow подготовки ресурсов и вставь его в horizon_version.");
+                startActivity(new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(
+                        "https://github.com/pudgerinno/TNLOM_android/actions/workflows/prepare-resources.yml")));
+            });
             button(selected, "Открыть готовые APK", v -> startActivity(new Intent(Intent.ACTION_VIEW,
                     android.net.Uri.parse("https://github.com/pudgerinno/TNLOM_android/releases"))));
         }
@@ -1098,17 +1106,13 @@ public class LauncherActivity extends Activity {
             if (b.commit == null) {
                 box.addView(text("В теге нет хеша исходного коммита — выбрать для сборки нельзя.", 13, WARN, false));
             } else {
-                if (!Versions.patched(b.commit)) {
-                    box.addView(text("Совместимость Android-патча ещё не подтверждена. Она будет проверена при сборке.",
-                            13, WARN, false));
-                }
                 button(box, isSelected ? "Выбрано" : "Выбрать эту версию", v -> {
                     prefs.edit().putString("selectedHorizonTag", b.tag).apply();
                     show(VERSIONS);
                 });
             }
         }
-        content.addView(text("После выбора нажми «Собрать выбранную версию». GitHub Actions проверит применимость Android-патча, соберёт APK и опубликует его в Releases. Если патч несовместим, сборка остановится; установленная версия приложения не изменится.",
+        content.addView(text("После выбора нажми «Собрать выбранную версию». GitHub Actions проверит применимость Android-патча и опубликует APK. Совместимость игровых ресурсов проверяется отдельным workflow автоматически. Если патч несовместим, сборка остановится; установленная версия приложения не изменится.",
                 12, MUTED, false));
     }
 

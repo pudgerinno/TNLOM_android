@@ -24,15 +24,6 @@ final class Versions {
     private static final String API = "https://api.github.com/repos/" + MIRROR + "/releases?per_page=40";
     private static final Pattern COMMIT = Pattern.compile("-([0-9a-f]{7,40})(?:-mirror\\.\\d+)?$");
 
-    /** Commits the Android patch is ready for (patches/by-commit and the pinned default). */
-    static final String[] PATCHED = {"7ec3f5b", "d9d51e8"};
-
-    static boolean patched(String commit) {
-        if (commit == null) return false;
-        for (String ready : PATCHED) if (commit.startsWith(ready) || ready.startsWith(commit)) return true;
-        return false;
-    }
-
     static final class Build {
         String tag, date, commit;
         boolean nightly;

@@ -21,7 +21,7 @@ import zipfile
 from pathlib import Path
 
 MOJANG_MANIFEST = "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json"
-COMMIT = "d9d51e873915f3897c870f2ef2ea2e9e025f2ce1"  # тот же, что у APK
+MIRROR_API = "https://api.github.com/repos/pudgerinno/TNLOM-horizon-mirror/releases?per_page=40"
 REPO = "https://github.com/horizon-rust/horizon"
 WORK = Path.home() / "horizon-phone"
 SRC = WORK / "horizon"
@@ -86,7 +86,8 @@ def main():
     run("pkg", "install", "-y", "git", "rust", "openjdk-25")
 
     parser = argparse.ArgumentParser()
-    parser.add_argument("--version", help="Minecraft version ID from Mojang manifest")
+    parser.add_argument("--version", help="Minecraft version ID from Mojang manifest (auto-detected when omitted)")
+    parser.add_argument("--horizon-ref", help="Horizon mirror release tag or full source commit (latest mirror release when omitted)")
     parser.add_argument("--zip", action="store_true", help="also create Horizon-VERSION.zip")
     parser.add_argument("minecraft_dir", nargs="?", help="path to the .minecraft directory")
     args = parser.parse_args()
@@ -108,9 +109,28 @@ def main():
         sys.exit(f"В метаданных Mojang нет client JAR для {version_id}.")
 
     WORK.mkdir(exist_ok=True)
+    horizon_ref = args.horizon_ref
+    if not horizon_ref:
+        request = urllib.request.Request(MIRROR_API, headers={"User-Agent": "TNLOM-Android"})
+        with urllib.request.urlopen(request, timeout=30) as response:
+            releases = json.load(response)
+        if not releases:
+            sys.exit("В TNLOM-horizon-mirror пока нет релизов Horizon.")
+        horizon_ref = releases[0].get("tag_name", "")
+    if not horizon_ref or not all(c.isalnum() or c in "._+-" for c in horizon_ref):
+        sys.exit("Некорректный --horizon-ref")
+    if len(horizon_ref) in range(7, 41) and all(c in "0123456789abcdefABCDEF" for c in horizon_ref):
+        commit_ref = horizon_ref
+    else:
+        base = horizon_ref.rsplit("-mirror.", 1)[0]
+        commit_ref = base.rsplit("-", 1)[-1]
+        if not (7 <= len(commit_ref) <= 40 and all(c in "0123456789abcdefABCDEF" for c in commit_ref)):
+            sys.exit(f"В теге {horizon_ref} не найден hash коммита Horizon")
     if not (SRC / ".git").is_dir():
         run("git", "clone", "--filter=blob:none", REPO, SRC)
-    run("git", "-C", SRC, "checkout", "-f", COMMIT)
+    run("git", "-C", SRC, "checkout", "-f", commit_ref)
+    actual_commit = subprocess.check_output(["git", "-C", str(SRC), "rev-parse", "HEAD"], text=True).strip()
+    print("Horizon:", horizon_ref, actual_commit)
 
     # На Android блокировка файлов в std может быть не реализована: тогда работаем без неё.
     lib = SRC / "crates/horizon-prepare/src/lib.rs"
@@ -167,7 +187,7 @@ def main():
     shutil.copytree(out, target, copy_function=shutil.copyfile,
                     ignore=shutil.ignore_patterns(".horizon-prepare.lock"))
     if args.zip:
-        archive = SHARED / f"Horizon-{version_id}.zip"
+        archive = SHARED / f"Horizon-{actual_commit}.zip"
         print(f"Создаю архив {archive} ...")
         with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as z:
             for file in sorted(target.rglob("*")):

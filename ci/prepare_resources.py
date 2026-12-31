@@ -33,7 +33,8 @@ def fetch(url, path, digest):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--version", required=True)
+    ap.add_argument("--version", required=True, help="Minecraft version selected automatically by compatibility probe")
+    ap.add_argument("--horizon-commit", required=True, help="Full Horizon source commit")
     ap.add_argument("--minecraft-dir", required=True)
     ap.add_argument("--horizon-dir", default="work/horizon")
     ap.add_argument("--output-dir", default="dist")
@@ -103,7 +104,7 @@ def main():
         cwd=horizon, env=env)
 
     # Keep version folder at ZIP root, matching the Android launcher's resource layout.
-    archive = Path(args.output_dir).resolve() / f"Horizon-{version}.zip"
+    archive = Path(args.output_dir).resolve() / f"Horizon-{args.horizon_commit}.zip"
     archive.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as z:
         for file in sorted(output.rglob("*")):
@@ -115,13 +116,15 @@ def main():
             hasher.update(block)
     digest = hasher.hexdigest()
     manifest = {
-        "schema": 1, "version": version, "file": archive.name,
+        "schema": 2, "horizon_commit": args.horizon_commit,
+        "minecraft_version": version, "file": archive.name,
         "size": archive.stat().st_size, "sha256": digest,
+        "resource_schema": json.loads((output / "horizon-resources.json").read_text(encoding="utf-8")).get("schema"),
         "prepared_by": "GitHub Actions from repository owner's private Minecraft dataset"
     }
-    (archive.parent / f"manifest-{version}.json").write_text(
+    (archive.parent / "manifest.json").write_text(
         json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    (archive.parent / f"SHA256SUMS-{version}").write_text(
+    (archive.parent / "SHA256SUMS").write_text(
         f"{digest}  {archive.name}\n", encoding="utf-8")
     print(f"Created {archive} ({archive.stat().st_size} bytes), SHA-256 {digest}")
 
