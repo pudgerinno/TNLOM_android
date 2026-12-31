@@ -103,7 +103,16 @@ def main():
         "--assets-dir", assets, "--server-jar", server, "--output", output,
         cwd=horizon, env=env)
 
+    resource_meta_path = output / "horizon-resources.json"
+    if not resource_meta_path.is_file():
+        raise SystemExit(f"Horizon did not create required resource metadata: {resource_meta_path}")
+    resource_meta = json.loads(resource_meta_path.read_text(encoding="utf-8"))
+    resource_schema = resource_meta.get("schema")
+    if not isinstance(resource_schema, int) or resource_schema <= 0:
+        raise SystemExit("Generated horizon-resources.json has no valid resource schema")
+
     # Keep version folder at ZIP root, matching the Android launcher's resource layout.
+    # The archive identity is Horizon's full commit, never the detected game version.
     archive = Path(args.output_dir).resolve() / f"Horizon-{args.horizon_commit}.zip"
     archive.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as z:
@@ -119,7 +128,7 @@ def main():
         "schema": 2, "horizon_commit": args.horizon_commit,
         "minecraft_version": version, "file": archive.name,
         "size": archive.stat().st_size, "sha256": digest,
-        "resource_schema": json.loads((output / "horizon-resources.json").read_text(encoding="utf-8")).get("schema"),
+        "resource_schema": resource_schema,
         "prepared_by": "GitHub Actions from repository owner's private Minecraft dataset"
     }
     (archive.parent / "manifest.json").write_text(

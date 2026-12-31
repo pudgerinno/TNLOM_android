@@ -7,7 +7,7 @@ Android-лаунчер для неофициальной сборки Horizon (R
 - APK Horizon собирается в GitHub Actions на Linux: workflow скачивает исходники `horizon-rust/horizon`, выбирает commit/tag, применяет Android-патчи, собирает `horizon-android` для `arm64-v8a` и упаковывает APK через Gradle.
 - В приложении есть отдельный выбор только версии Horizon: список релизов загружается из TNLOM-horizon-mirror, выбранный тег сохраняется, копируется в буфер и используется при запуске workflow сборки APK. Версия Minecraft этим экраном не меняется.
 - На устройстве есть только экспериментальный Rust toolchain probe: он скачивает Termux toolchain, запускает `rustc`, компилирует тестовую `cdylib` и загружает её. Это **не** сборка Horizon и пока **не** полноценная сборка модов.
-- `phone/prepare_on_phone.py` подготавливает ресурсы для выбранной версии из официального Mojang manifest (по умолчанию — последняя release-версия). Команда `--zip` дополнительно создаёт `Horizon-<version>.zip` в `/sdcard/Horizon`.
+- `phone/prepare_on_phone.py` принимает только выбор Horizon (`--horizon-ref`). Minecraft release-версии автоматически проверяются от новых к старым по локальным JAR с SHA-1 из Mojang manifest; первая реально подготовленная версия становится выбранной. `--zip` создаёт `Horizon-<полный-commit-Horizon>.zip`.
 - Workflow `prepare-resources.yml` принимает тег Horizon из `pudgerinno/TNLOM-horizon-mirror`, автоматически проверяет доступные Minecraft-версии и публикует совместимый архив в `resources-horizon-<commit>`.
 - Android Launcher показывает кнопку «Скачать ресурсы»: он скачивает manifest и ZIP, сверяет размер и SHA-256, безопасно распаковывает архив во временную папку и только затем заменяет установленные ресурсы.
 - Совместимость Android-патча с выбранным commit Horizon проверяется отдельно при сборке APK. Это не ограничивает список версий Minecraft: ресурсы для каждой Minecraft-версии готовятся и проверяются собственным workflow.
@@ -38,11 +38,21 @@ Workflow намеренно не пытается автоматически «�
 
 ### Запуск
 
-1. Открой **Actions → prepare-and-publish-all-resources → Run workflow**.
-2. В `versions` оставь `all` (или укажи версии через запятую).
-3. Оставь `publish=true`.
-4. В `versions` оставь `all`, чтобы обработать все release-версии из приватного набора, или укажи нужные версии через запятую. Workflow создаст отдельный ZIP и Release для каждой версии, прошедшей реальную проверку preparer.
-5. Установи APK и нажми в лаунчере **«Скачать ресурсы»**.
+1. Открой **Actions → prepare-and-publish-horizon-resources → Run workflow**.
+2. Выбери `horizon_version` (тег релиза Horizon); пустое значение использует последний релиз зеркала. Minecraft-версию выбирать не нужно.
+3. Оставь `publish=true`, чтобы опубликовать результат.
+4. Workflow проверит Minecraft release-версии из приватного набора от новых к старым и остановится на первой, которую успешно обработает `horizon-prepare`.
+5. Установи APK, собранный для того же commit Horizon, и нажми в лаунчере **«Скачать ресурсы»**.
+
+### Подготовка на Android через Termux
+
+```bash
+termux-setup-storage
+pkg install -y python git rust openjdk-25
+python /sdcard/Download/prepare_on_phone.py --horizon-ref <HORIZON_TAG_OR_COMMIT> --zip /путь/к/.minecraft
+```
+
+Параметр `--horizon-ref` — единственный выбор версии. Путь к `.minecraft` необязателен, если папка находится в одном из стандартных расположений лаунчеров. Скрипт проверяет локальные client JAR по Mojang SHA-1 и автоматически перебирает официальные release-версии до первой успешной подготовки.
 
 **Проверка совместимости:** закреплённый commit Horizon проверяется отдельно для каждой выбранной версии. Сам commit не сужает список версий из Mojang manifest; неподдерживаемая версия завершится ошибкой на фактической сборке или запуске `horizon-prepare`.
 

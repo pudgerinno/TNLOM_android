@@ -39,6 +39,8 @@ final class Resources {
         if (!horizonCommit.equalsIgnoreCase(manifest.optString("horizon_commit"))) throw new IOException("ресурсы собраны для другого коммита Horizon");
         String version = manifest.optString("minecraft_version");
         if (!version.matches("[A-Za-z0-9._-]+")) throw new IOException("в manifest отсутствует версия Minecraft");
+        int resourceSchema = manifest.optInt("resource_schema", -1);
+        if (resourceSchema <= 0) throw new IOException("manifest не содержит корректную схему ресурсов");
         String filename = manifest.optString("file");
         String expectedHash = manifest.optString("sha256").toLowerCase(Locale.ROOT);
         long expectedSize = manifest.optLong("size", -1);
