@@ -267,7 +267,7 @@ public class BuildProbeActivity extends Activity {
         File cargoHome = new File(files, "cargo-home");
         File cargoTarget = new File(files, "cargo-target-horizon");
         home.mkdirs(); tmp.mkdirs(); cargoHome.mkdirs(); cargoTarget.mkdirs();
-        File preload = firstExisting(usr, "lib/libtermux-exec-ld-preload.so", "lib/libtermux-exec.so");
+        File preload = termuxExecPreload(usr);
         Map<String, String> environment = env(files, usr, preload);
         environment.put("TNLOM_IN_APP", "1");
         environment.put("PYTHONHOME", usr.getAbsolutePath());
@@ -297,6 +297,15 @@ public class BuildProbeActivity extends Activity {
         log("Готовлю ресурсы для Horizon commit " + commit + ".");
         log("Использую JDK: " + javaHome);
         log("Свободно во внутренней памяти: " + files.getUsableSpace() / (1L << 30) + " ГБ");
+        log("Проверяю запуск Cargo через Android system-linker preload: " + preload.getName());
+        int execProbe = exec(prefixed(linker, python.getAbsolutePath(), "-c",
+                "import subprocess; subprocess.run(['cargo', '--version'], check=True)"),
+                environment, 2);
+        if (execProbe != 0) {
+            throw new IOException("Android не смог запустить дочерний Cargo через "
+                    + preload.getName() + " (код " + execProbe + "). Подготовка остановлена до загрузки ресурсов.");
+        }
+        log("Запуск дочерних бинарников через termux-exec подтверждён.");
         int code = exec(prefixed(linker, python.getAbsolutePath(), script.getAbsolutePath(),
                 "--horizon-ref", commit), environment, 360);
         if (code != 0) throw new IOException("Подготовка завершилась с кодом " + code + ". См. журнал выше.");
@@ -411,7 +420,7 @@ public class BuildProbeActivity extends Activity {
                 File cargoHome = new File(files, "cargo-home");
                 File target = new File(files, "cargo-target");
                 home.mkdirs(); cargoHome.mkdirs(); target.mkdirs();
-                File preload = firstExisting(usr, "lib/libtermux-exec-ld-preload.so", "lib/libtermux-exec.so");
+                File preload = termuxExecPreload(usr);
                 Map<String, String> env = env(files, usr, preload);
                 env.put("CARGO_HOME", cargoHome.getAbsolutePath());
                 env.put("CARGO_TARGET_DIR", target.getAbsolutePath());
@@ -601,7 +610,7 @@ public class BuildProbeActivity extends Activity {
         String linker = Build.SUPPORTED_64_BIT_ABIS.length > 0 ? "/system/bin/linker64" : "/system/bin/linker";
         new File(files, "home").mkdirs();
         new File(files, "tmp").mkdirs();
-        File preload = firstExisting(usr, "lib/libtermux-exec-ld-preload.so", "lib/libtermux-exec.so");
+        File preload = termuxExecPreload(usr);
         log("termux-exec: " + (preload == null ? "не найден" : preload.getName()));
 
         log("--- rustc --version");
@@ -650,6 +659,29 @@ public class BuildProbeActivity extends Activity {
         return null;
     }
 
+    private static File termuxExecPreload(File usr) throws IOException {
+        // Android 10+ blocks direct exec of writable app-private binaries (W^X).
+        // The generic Termux preload is the direct-exec variant; app processes need
+        // the system-linker variant so child processes are launched via linker64.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            File linkerPreload = new File(usr, "lib/libtermux-exec-linker-ld-preload.so");
+            if (!linkerPreload.isFile()) {
+                throw new IOException("Для Android 10+ отсутствует "
+                        + linkerPreload.getAbsolutePath()
+                        + ". Нужен актуальный ARM64 toolchain с system-linker preload.");
+            }
+            return linkerPreload;
+        }
+        File directPreload = firstExisting(usr,
+                "lib/libtermux-exec-direct-ld-preload.so",
+                "lib/libtermux-exec-ld-preload.so",
+                "lib/libtermux-exec.so");
+        if (directPreload == null) {
+            throw new IOException("В toolchain отсутствует библиотека termux-exec для запуска дочерних процессов.");
+        }
+        return directPreload;
+    }
+
     private static List<String> prefixed(String linker, String... args) {
         List<String> list = new ArrayList<>();
         list.add(linker);
@@ -665,6 +697,9 @@ public class BuildProbeActivity extends Activity {
         m.put("PATH", new File(usr, "bin").getPath() + ":/system/bin");
         m.put("LD_LIBRARY_PATH", new File(usr, "lib").getPath());
         if (preload != null) m.put("LD_PRELOAD", preload.getPath());
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            m.put("TERMUX_EXEC__SYSTEM_LINKER_EXEC__MODE", "force");
+        }
         m.put("RUST_BACKTRACE", "1");
         return m;
     }
