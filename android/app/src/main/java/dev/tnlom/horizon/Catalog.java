@@ -73,11 +73,12 @@ final class Catalog {
     }
 
     static List<Project> fetch(File cache) throws IOException, JSONException {
-        byte[] data;
         try {
             ByteArrayOutputStream out = new ByteArrayOutputStream();
             get(INDEX, out, 16L << 20);
-            data = out.toByteArray();
+            byte[] data = out.toByteArray();
+            List<Project> projects = parse(new JSONObject(new String(data, StandardCharsets.UTF_8)));
+
             File parent = cache.getParentFile();
             if (parent != null && !parent.isDirectory() && !parent.mkdirs()) {
                 throw new IOException("не создать кэш каталога");
@@ -100,15 +101,18 @@ final class Catalog {
                 throw new IOException("не обновить кэш каталога");
             }
             backup.delete();
-        } catch (IOException e) {
-            if (!cache.isFile()) throw e;
+            return projects;
+        } catch (IOException | JSONException e) {
+            if (!cache.isFile()) {
+                if (e instanceof IOException) throw (IOException) e;
+                throw (JSONException) e;
+            }
             ByteArrayOutputStream out = new ByteArrayOutputStream();
             try (InputStream in = new FileInputStream(cache)) {
                 copy(in, out, 16L << 20);
             }
-            data = out.toByteArray();
+            return parse(new JSONObject(new String(out.toByteArray(), StandardCharsets.UTF_8)));
         }
-        return parse(new JSONObject(new String(data, StandardCharsets.UTF_8)));
     }
 
     private static List<Project> parse(JSONObject index) throws IOException, JSONException {

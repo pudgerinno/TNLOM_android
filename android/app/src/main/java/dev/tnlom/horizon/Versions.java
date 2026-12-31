@@ -31,9 +31,10 @@ final class Versions {
 
     /** The newest builds first. Falls back to the saved copy when the network or GitHub fails. */
     static List<Build> fetch(File cache) throws IOException, JSONException {
-        String body;
+        JSONArray array;
         try {
-            body = download();
+            String body = download();
+            array = new JSONArray(body);
             File parent = cache.getParentFile();
             if (parent != null && !parent.isDirectory() && !parent.mkdirs()) {
                 throw new IOException("Не удалось создать кэш каталога версий.");
@@ -56,11 +57,15 @@ final class Versions {
                 throw new IOException("Не удалось обновить кэш каталога версий.");
             }
             backup.delete();
-        } catch (IOException e) {
-            if (!cache.isFile()) throw e;
-            body = read(new FileInputStream(cache));
+        } catch (IOException | JSONException e) {
+            if (!cache.isFile()) {
+                if (e instanceof IOException) throw (IOException) e;
+                throw (JSONException) e;
+            }
+            try (InputStream in = new FileInputStream(cache)) {
+                array = new JSONArray(read(in));
+            }
         }
-        JSONArray array = new JSONArray(body);
         List<Build> list = new ArrayList<>();
         for (int i = 0; i < array.length(); i++) {
             JSONObject o = array.getJSONObject(i);
