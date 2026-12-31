@@ -968,7 +968,7 @@ public class LauncherActivity extends Activity {
         here.addView(text("Установлено", 12, MUTED, false));
         here.addView(text(now[0], 16, TEXT, true));
         if (!now[1].isEmpty()) here.addView(text("коммит " + now[1].substring(0, Math.min(10, now[1].length())), 12, MUTED, false));
-        add(content, here, LinearLayout.LayoutParams.WRAP_CONTENT, 10);
+        // card() already attaches the view to content; do not add it a second time.
         button(content, "Обновить список", v -> {
             builds = null;
             buildsError = null;
@@ -1025,7 +1025,7 @@ public class LauncherActivity extends Activity {
                             "https://github.com/pudgerinno/TNLOM_android/actions/workflows/android.yml")));
                 });
             }
-            add(content, box, LinearLayout.LayoutParams.WRAP_CONTENT, 10);
+            // card() already attaches each release card to content.
         }
         content.addView(text("Для неизвестных коммитов выполняется предварительная проверка применимости патча. "
                 + "Это не означает, что каждая версия уже поддерживается: несовместимый патч остановит сборку, "
