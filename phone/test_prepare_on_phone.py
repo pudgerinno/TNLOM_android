@@ -162,6 +162,22 @@ class FetchConcurrencyTests(unittest.TestCase):
             self.assertEqual(target.read_bytes(), payload)
             self.assertEqual(list(Path(temp_dir).glob(".*.part")), [])
 
+    def test_asset_downloader_reports_live_download_bytes(self):
+        payload = b"visible byte progress" * 2048
+        digest = hashlib.sha1(payload).hexdigest()
+        received = []
+        connection = FakeHttpsConnection(payload)
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            with patch.object(
+                prepare_on_phone.http.client, "HTTPSConnection", return_value=connection
+            ):
+                downloader = prepare_on_phone.AssetDownloader(on_bytes=received.append)
+                downloader.fetch(digest, len(payload), Path(temp_dir) / "asset.bin")
+
+        self.assertEqual(sum(received), len(payload))
+        self.assertTrue(all(amount > 0 for amount in received))
+
     def test_asset_downloader_retries_connection_reset(self):
         payload = b"retry persistent HTTPS"
         digest = hashlib.sha1(payload).hexdigest()
