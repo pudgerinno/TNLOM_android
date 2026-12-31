@@ -34,3 +34,7 @@ The package is triggered by changes to its workflow or the resource preparer on 
 - Resource generation takes place on the owner's device; official Minecraft data is not redistributed by this repository.
 - The in-app Rust/Cargo Builder remains a generic Cargo shared-library builder. It does not claim that arbitrary `.so` files are valid Horizon mods or package them as `.hmod`.
 - A green GitHub APK build proves compilation and APK packaging, not runtime compatibility on every Android device. Validate graphics, touch/gamepad input and resource preparation on a real ARM64 phone.
+
+## Android 26.4.1 validation
+
+The Android adapter is pinned to Horizon commit c79112827764d3f24d0cad6f8c599ddd94981b5c, whose research lock pins Minecraft Java 26.4.1 and Java 25. The adapter patch is applied with Git three-way merge because the upstream touch-control files changed after the original Android patch base.
