@@ -7,6 +7,11 @@ on:
     paths:
       - ".github/workflows/toolchain.yml"
       - "phone/prepare_on_phone.py"
+  pull_request:
+    branches: [main]
+    paths:
+      - ".github/workflows/toolchain.yml"
+      - "phone/prepare_on_phone.py"
   workflow_dispatch:
 
 permissions:
@@ -119,6 +124,7 @@ jobs:
           sha256sum /tmp/toolchain-aarch64.tar.gz | tee /tmp/toolchain-aarch64.tar.gz.sha256
           ls -lh /tmp/toolchain-aarch64.tar.gz
       - name: Publish release asset
+        if: github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

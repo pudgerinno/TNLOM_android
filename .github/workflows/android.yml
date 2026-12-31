@@ -13,6 +13,8 @@ on:
         default: "26.3.11579264"
   push:
     branches: [main]
+  pull_request:
+    branches: [main]
 
 permissions:
   contents: write
