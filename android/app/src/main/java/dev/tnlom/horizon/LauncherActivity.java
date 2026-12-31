@@ -358,7 +358,7 @@ public class LauncherActivity extends Activity {
         TextView nativeTag = text("NATIVE CLIENT", 9, 0xFFFFFFFF, true);
         nativeTag.setLetterSpacing(0.12f);
         nativeTag.setPadding(dp(9), dp(5), dp(9), dp(5));
-        nativeTag.setBackground(shape(0x263FFFFFF, 0x55FFFFFF, 20));
+        nativeTag.setBackground(shape(0x26FFFFFF, 0x55FFFFFF, 20));
         add(words, nativeTag, LinearLayout.LayoutParams.WRAP_CONTENT, 9);
         hero.addView(words, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
         add(content, hero, LinearLayout.LayoutParams.WRAP_CONTENT, 0);
