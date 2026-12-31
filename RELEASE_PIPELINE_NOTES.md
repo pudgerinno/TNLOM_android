@@ -1,25 +1,36 @@
 # Release pipeline notes
 
-## Horizon-specific resource preparation
+## Android APK
 
-- Workflow: `.github/workflows/prepare-resources.yml`
-- Horizon version catalog: GitHub Releases in `pudgerinno/TNLOM-horizon-mirror`
-- Resource preparation: `ci/prepare_resources.py`
-- Private Minecraft data: `VANILLA_DATA_REPO` + `VANILLA_DATA_TOKEN`
+- Workflow: `.github/workflows/android.yml`
+- Horizon pin: `horizon-ref.txt`
+- Android patch set: `patches/`
+- Build target: `arm64-v8a`
+- APK runtime: bundled Java 25 ARM64 runtime
 
-The default Horizon commit is stored in the repository-root `horizon-ref.txt` and is shared by the APK and resource workflows. Leave `horizon_version` blank to use that exact pinned commit, or provide a mirror release tag / commit hash to override it. CI checks out the exact upstream Horizon commit and probes available official Minecraft release versions from newest to oldest.
-It attempts to build `horizon-prepare` and prepare resources against each Minecraft version present in the private dataset. The first successful preparation is the automatically selected compatible resource set. No Minecraft version or resource schema is hard-coded.
+The workflow resolves an exact Horizon commit, applies the patch set, verifies the pinned winit version, builds the native library with cargo-ndk, bundles the Java runtime and native Java launcher helper, then verifies and publishes the APK artifact. A commit is considered supported only after the actual build succeeds.
 
-The published release is tagged `resources-horizon-<full Horizon commit>`. Its `manifest.json` binds the archive name, SHA-256, byte size, exact Horizon commit, automatically detected Minecraft version, and resource schema. Android derives the Horizon commit from the APK's bundled `horizon_version.txt`, downloads only the matching resource release, validates the manifest and SHA-256, then installs the detected Minecraft resource folder. The Minecraft version remains internal metadata; users do not choose it.
+## On-device resource preparation
 
-## Required setup
+- Script: `phone/prepare_on_phone.py`
+- Android entry point: `BuildProbeActivity.prepareResourcesLocally()`
+- Packaged toolchain: release asset `toolchain-aarch64.tar.gz`
+- Minecraft version: the exact `minecraft.version` in the selected Horizon commit's `research-lock.json`
 
-1. Private repository containing owner-provided Minecraft files with `versions/<version>/<version>.jar`, `assets/indexes/`, and `assets/objects/`.
-2. Repository variable `VANILLA_DATA_REPO` (`OWNER/PRIVATE_REPO`).
-3. Repository secret `VANILLA_DATA_TOKEN`, a fine-grained token with **Contents: Read-only** access to that repository. The workflow fails early with a clear message if either setting is missing.
+The APK build embeds `phone/prepare_on_phone.py` and the exact Horizon commit in its assets. The launcher passes the user into the resource preparation screen. On first run the app installs the toolchain package, then runs the preparer in app-private storage. It uses a matching local Minecraft installation when available; otherwise it obtains the exact client/server JAR, version metadata, libraries and asset objects from Mojang's official download endpoints and verifies hashes and advertised sizes.
 
-Only publish game resources where the applicable game-data license permits redistribution. Android downloads public GitHub Release assets.
+The resulting `horizon-resources.json` folder is installed under `/sdcard/Horizon/<minecraft-version>` only after successful preparation. The script does not upload game files or publish them as GitHub release assets. No private repository, personal access token, Actions secret or repository variable is part of this flow.
 
-## Android builds
+## Toolchain package
 
-`.github/workflows/android.yml` accepts a Horizon mirror release tag or commit hash, checks out the matching upstream source, applies the Android patch, and bundles the Java 25 ARM64 runtime. Patch compatibility remains enforced by `git apply --check` and the winit lockfile check. The Android JRE/runtime pipeline is unchanged.
+Workflow: `.github/workflows/toolchain.yml`
+
+The package contains the Termux ARM64 runtime needed by the local preparer: Rust/Cargo, clang/linker, Git, Python, termux-exec and a full Java 25 JDK (both `java` and `javac`). The package workflow validates the required executables, creates a SHA-256 sidecar and updates the GitHub release named `toolchain`. The app verifies the sidecar before extracting the package.
+
+The package is triggered by changes to its workflow or the resource preparer on `main`, and can also be run manually.
+
+## Important boundaries
+
+- Resource generation takes place on the owner's device; official Minecraft data is not redistributed by this repository.
+- The in-app Rust/Cargo Builder remains a generic Cargo shared-library builder. It does not claim that arbitrary `.so` files are valid Horizon mods or package them as `.hmod`.
+- A green GitHub APK build proves compilation and APK packaging, not runtime compatibility on every Android device. Validate graphics, touch/gamepad input and resource preparation on a real ARM64 phone.

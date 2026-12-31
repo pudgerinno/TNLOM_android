@@ -63,6 +63,7 @@ import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -79,6 +80,10 @@ public class LauncherActivity extends Activity {
     private static final int PICK_PACK = 3;
     private static final int HOME = 0, MODS = 1, PROFILE = 2, SETTINGS = 3, LOG = 4, CATALOG = 5, PACKS = 6, VERSIONS = 7;
     private static final String[] PAGES = {"Horizon", "Мои моды", "Профиль", "Настройки", "Журнал", "Каталог", "Ресурспаки", "Версии"};
+    private static final long MAX_RESOURCE_ARCHIVE = 3L << 30;
+    private static final long MAX_RESOURCE_EXPANDED = 6L << 30;
+    private static final int MAX_RESOURCE_FILES = 100000;
+    private static final long MAX_IMPORTED_PACKAGE = 512L << 20;
 
     /* Two themes: background, sidebar, card, card border, button border, accent, second accent,
        banner top, banner bottom. */
@@ -92,23 +97,120 @@ public class LauncherActivity extends Activity {
 
     private final File shared = new File(Environment.getExternalStorageDirectory(), "Horizon");
 
-    /** Active Minecraft resource version. The last imported/installed version wins. */
+    /** Resource format expected by the native library bundled into this APK. */
+    private int expectedResourceSchema() {
+        try (InputStream in = getAssets().open("horizon_resource_schema.txt");
+             java.io.BufferedReader reader = new java.io.BufferedReader(
+                     new java.io.InputStreamReader(in, StandardCharsets.UTF_8))) {
+            int value = Integer.parseInt(reader.readLine().trim());
+            return value > 0 ? value : -1;
+        } catch (Exception e) {
+            return -1;
+        }
+    }
+
+    /** Resources are valid only for the exact Horizon commit, Minecraft version and schema in this APK. */
+    private boolean resourcesMatchInstalledBuild(File folder) {
+        String expected = installedBuild()[1];
+        if (!expected.matches("[0-9a-fA-F]{40}")) return false;
+        File metadata = new File(folder, "horizon-resources.json");
+        if (!metadata.isFile() || metadata.length() <= 0 || metadata.length() > (1 << 20)) return false;
+        int schema = expectedResourceSchema();
+        if (schema <= 0) return false;
+        try (InputStream in = new FileInputStream(metadata)) {
+            JSONObject info = new JSONObject(new String(readAll(in, 1 << 20), StandardCharsets.UTF_8));
+            if (info.optInt("schema", -1) != schema
+                    || !folder.getName().equals(info.optString("minecraft", ""))) return false;
+        } catch (IOException | JSONException | RuntimeException e) {
+            return false;
+        }
+        File marker = new File(new File(shared, ".tnlom-commits"), folder.getName() + ".txt");
+        if (!marker.isFile() || marker.length() > 128) return false;
+        try (InputStream in = new FileInputStream(marker)) {
+            byte[] bytes = new byte[128];
+            int n = in.read(bytes);
+            return n > 0 && new String(bytes, 0, n, StandardCharsets.UTF_8).trim()
+                    .equalsIgnoreCase(expected);
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
+    /** Active Minecraft resource version, filtered by the current APK's exact Horizon commit. */
     private String minecraftVersion() {
+        File currentFile = new File(shared, "current-version.txt");
+        if (currentFile.isFile() && currentFile.length() <= 128) {
+            try (InputStream in = new FileInputStream(currentFile)) {
+                byte[] bytes = new byte[128];
+                int n = in.read(bytes);
+                String current = n > 0 ? new String(bytes, 0, n, StandardCharsets.UTF_8).trim() : "";
+                if (current.matches("[A-Za-z0-9._-]+")
+                        && resourcesMatchInstalledBuild(new File(shared, current))) {
+                    if (prefs != null) prefs.edit().putString("minecraftVersion", current).apply();
+                    return current;
+                }
+            } catch (IOException ignored) {
+            }
+        }
         String saved = prefs == null ? null : prefs.getString("minecraftVersion", null);
         if (saved != null && saved.matches("[A-Za-z0-9._-]+")
-                && new File(shared, saved + "/horizon-resources.json").isFile()) return saved;
+                && resourcesMatchInstalledBuild(new File(shared, saved))
+                && rememberCurrentVersion(saved)) return saved;
         File[] entries = shared.listFiles();
         if (entries != null) {
             for (File entry : entries) {
                 if (entry.isDirectory() && entry.getName().matches("[A-Za-z0-9._-]+")
-                        && new File(entry, "horizon-resources.json").isFile()) {
-                    if (prefs != null) prefs.edit().putString("minecraftVersion", entry.getName()).apply();
+                        && resourcesMatchInstalledBuild(entry)
+                        && rememberCurrentVersion(entry.getName())) {
                     return entry.getName();
                 }
             }
         }
         return null;
     }
+
+    /** Repairs current-version.txt after a process died in the middle of a resource install. */
+    private boolean rememberCurrentVersion(String version) {
+        File current = new File(shared, "current-version.txt");
+        File temp = new File(shared, "current-version.txt.part");
+        File backup = new File(shared, "current-version.txt.previous");
+        if (backup.exists()) {
+            if (current.exists()) delete(backup);
+            else if (!backup.renameTo(current)) return false;
+        }
+        if (current.isFile() && current.length() <= 128) {
+            try (InputStream in = new FileInputStream(current)) {
+                byte[] bytes = new byte[128];
+                int n = in.read(bytes);
+                if (n > 0 && version.equals(new String(bytes, 0, n, StandardCharsets.UTF_8).trim())) {
+                    if (prefs != null) prefs.edit().putString("minecraftVersion", version).apply();
+                    return true;
+                }
+            } catch (IOException ignored) {
+            }
+        }
+        delete(temp);
+        try (FileOutputStream out = new FileOutputStream(temp)) {
+            out.write((version + "\\n").getBytes(StandardCharsets.UTF_8));
+            out.getFD().sync();
+        } catch (IOException e) {
+            delete(temp);
+            return false;
+        }
+        if (current.exists() && !current.renameTo(backup)) {
+            delete(temp);
+            return false;
+        }
+        if (!temp.renameTo(current)) {
+            if (backup.exists()) backup.renameTo(current);
+            delete(temp);
+            return false;
+        }
+        delete(backup);
+        if (prefs != null) prefs.edit().putString("minecraftVersion", version).apply();
+        return true;
+    }
+
     private SharedPreferences prefs;
     private int[] c;
     private int page;
@@ -273,7 +375,7 @@ public class LauncherActivity extends Activity {
         line.addView(who2);
         who.addView(line);
         status = text(importing ? "Распаковываю..." : !allowed ? "Нужен доступ ко всем файлам"
-                : ready ? "Всё готово к запуску" : "Нет совместимых ресурсов Horizon: скачай или импортируй архив",
+                : ready ? "Всё готово к запуску" : "Нет ресурсов Horizon: подготовь их на телефоне или импортируй архив",
                 13, ready && !importing ? OK : WARN, true);
         status.setPadding(0, dp(12), 0, 0);
         who.addView(status);
@@ -288,7 +390,7 @@ public class LauncherActivity extends Activity {
         Button resources = half(pair, "Импорт ресурсов", v -> pickZip());
         enable(resources, allowed && !importing);
         add(content, pair, LinearLayout.LayoutParams.WRAP_CONTENT, 4);
-        Button downloadResources = primary(content, "↓   Скачать ресурсы", v -> downloadResources(), 54);
+        Button downloadResources = primary(content, "⚙   Подготовить ресурсы на телефоне", v -> downloadResources(), 54);
         enable(downloadResources, allowed && !importing);
     }
 
@@ -298,34 +400,8 @@ public class LauncherActivity extends Activity {
             return;
         }
         if (importing) return;
-        final String[] build = installedBuild();
-        final String horizonCommit = build.length > 1 ? build[1] : "";
-        if (!horizonCommit.matches("[0-9a-fA-F]{40}")) {
-            toast("Не удалось определить коммит Horizon, для которого собран APK");
-            return;
-        }
-        importing = true;
-        show(HOME);
-        if (status != null) status.setText("Подключаюсь к каталогу ресурсов...");
-        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        new Thread(() -> {
-            String error = null;
-            try {
-                Resources.downloadAndInstall(shared, horizonCommit, done -> runOnUiThread(() -> {
-                    if (status != null) status.setText("Скачано " + sizeText(done));
-                }));
-            } catch (IOException | RuntimeException e) {
-                error = String.valueOf(e.getMessage());
-            }
-            String failed = error;
-            runOnUiThread(() -> {
-                importing = false;
-                getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-                show(page);
-                if (failed != null) toast("Загрузка ресурсов не удалась: " + failed);
-                else toast("Совместимые ресурсы Horizon установлены");
-            });
-        }).start();
+        startActivity(new Intent(this, BuildProbeActivity.class)
+                .putExtra("tnlom_prepare_resources", true));
     }
 
     private void modsPage() {
@@ -898,7 +974,7 @@ public class LauncherActivity extends Activity {
         EditText hold = field("120", prefs.getString("attack_hold", "120"), InputType.TYPE_CLASS_NUMBER);
         primary(content, "Сохранить задержку", v -> {
             String value = hold.getText().toString().trim();
-            if (value.isEmpty() || value.length() > 4 || Integer.parseInt(value) > 1000) {
+            if (!value.matches("[0-9]{1,4}") || Integer.parseInt(value) > 1000) {
                 toast("Задержка: от 0 до 1000 мс");
                 return;
             }
@@ -927,14 +1003,38 @@ public class LauncherActivity extends Activity {
                 return;
             }
             String chunks = distance.getText().toString().trim();
-            if (!chunks.isEmpty() && (chunks.length() > 3 || Integer.parseInt(chunks) < 2
-                    || Integer.parseInt(chunks) > 128)) {
+            if (!chunks.isEmpty() && (!chunks.matches("[0-9]{1,3}")
+                    || Integer.parseInt(chunks) < 2 || Integer.parseInt(chunks) > 128)) {
                 toast("Дальность: от 2 до 128");
                 return;
             }
+            String serverAddress = server.getText().toString().trim().replaceAll("\\s", "");
+            if (!serverAddress.isEmpty()
+                    && !serverAddress.matches("(?i)(?:[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?|\\[[0-9a-f:]+\\])(?::[0-9]{1,5})?")) {
+                toast("Адрес сервера: домен/IP и необязательный порт.");
+                return;
+            }
+            int ipv6Port = serverAddress.indexOf("]:");
+            int portSep = serverAddress.startsWith("[") ? (ipv6Port < 0 ? -1 : ipv6Port + 1)
+                    : (serverAddress.indexOf(':') == serverAddress.lastIndexOf(':')
+                            ? serverAddress.lastIndexOf(':') : -1);
+            if (portSep >= 0 && portSep < serverAddress.length() - 1) {
+                try {
+                    int port = Integer.parseInt(serverAddress.substring(portSep + 1));
+                    if (port < 1 || port > 65535) throw new NumberFormatException();
+                } catch (NumberFormatException e) {
+                    toast("Порт должен быть от 1 до 65535.");
+                    return;
+                }
+            }
+            String extraArgs = extra.getText().toString().replaceAll("\\s+", " ").trim();
+            if (extraArgs.length() > 2048) {
+                toast("Дополнительные аргументы не должны превышать 2048 символов.");
+                return;
+            }
             prefs.edit().putString("nick", value).putString("distance", chunks)
-                    .putString("server", server.getText().toString().trim().replaceAll("\\s", ""))
-                    .putString("extra", extra.getText().toString().replaceAll("\\s+", " ").trim())
+                    .putString("server", serverAddress)
+                    .putString("extra", extraArgs)
                     .apply();
             toast("Сохранено");
         }, 52);
@@ -1050,13 +1150,9 @@ public class LauncherActivity extends Activity {
                 startActivity(new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(
                         "https://github.com/pudgerinno/TNLOM_android/actions/workflows/android.yml")));
             });
-            button(selected, "Подготовить совместимые ресурсы", v -> {
-                getSystemService(ClipboardManager.class).setPrimaryClip(
-                        ClipData.newPlainText("horizon_version", selectedTag));
-                toast("Тег скопирован. Запусти workflow подготовки ресурсов и вставь его в horizon_version.");
-                startActivity(new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(
-                        "https://github.com/pudgerinno/TNLOM_android/actions/workflows/prepare-resources.yml")));
-            });
+            selected.addView(text("После сборки и установки выбранной версии ресурсы подготавливаются локально на телефоне. "
+                    + "Отдельный приватный репозиторий, токен или публикация игровых файлов не нужны.",
+                    12, MUTED, false));
             button(selected, "Открыть готовые APK", v -> startActivity(new Intent(Intent.ACTION_VIEW,
                     android.net.Uri.parse("https://github.com/pudgerinno/TNLOM_android/releases"))));
         }
@@ -1112,7 +1208,7 @@ public class LauncherActivity extends Activity {
                 });
             }
         }
-        content.addView(text("После выбора нажми «Собрать выбранную версию». GitHub Actions проверит применимость Android-патча и опубликует APK. Совместимость игровых ресурсов проверяется отдельным workflow автоматически. Если патч несовместим, сборка остановится; установленная версия приложения не изменится.",
+        content.addView(text("После выбора нажми «Собрать выбранную версию». GitHub Actions проверит применимость Android-патча и опубликует APK. После установки APK ресурсы готовятся локально для точного commit Horizon, без отдельного workflow и без отправки игровых файлов в GitHub. Если патч несовместим, сборка остановится; установленная версия приложения не изменится.",
                 12, MUTED, false));
     }
 
@@ -1660,24 +1756,49 @@ public class LauncherActivity extends Activity {
         try (Cursor cursor = getContentResolver().query(
                 uri, new String[] {OpenableColumns.DISPLAY_NAME}, null, null, null)) {
             if (cursor != null && cursor.moveToFirst()) name = cursor.getString(0);
+        } catch (RuntimeException e) {
+            toast("Не удалось прочитать имя файла: " + e.getMessage());
+            return;
         }
-        if (name == null || !name.toLowerCase(Locale.ROOT).endsWith(ext) || name.contains("/")) {
-            toast("Нужен файл с расширением " + ext);
+        if (name == null || !name.matches("[A-Za-z0-9][A-Za-z0-9._ -]{0,119}")
+                || name.contains("..") || !name.toLowerCase(Locale.ROOT).endsWith(ext)) {
+            toast("Нужен безопасно названный файл с расширением " + ext);
             return;
         }
         if (!dir.isDirectory() && !dir.mkdirs()) {
             toast("Не удалось создать папку " + dir.getName());
             return;
         }
-        // Copy beside the target first: a broken or wrong file must not replace a good one.
-        File target = new File(dir, name), part = new File(dir, name + ".part");
+        File target = new File(dir, name);
+        File part = new File(dir, name + ".part");
+        File backup = new File(dir, name + ".previous");
+        if (backup.exists()) {
+            if (target.exists()) delete(backup);
+            else if (!backup.renameTo(target)) {
+                toast("Не удалось восстановить предыдущий файл " + name);
+                return;
+            }
+        }
+        part.delete();
+        long total = 0;
         byte[] buffer = new byte[1 << 16];
-        try (InputStream in = getContentResolver().openInputStream(uri);
-             OutputStream out = new FileOutputStream(part)) {
-            for (int n; (n = in.read(buffer)) > 0; ) out.write(buffer, 0, n);
-        } catch (IOException e) {
+        try (InputStream in = getContentResolver().openInputStream(uri)) {
+            if (in == null) throw new IOException("Источник файла недоступен");
+            try (OutputStream out = new FileOutputStream(part)) {
+                for (int n; (n = in.read(buffer)) != -1; ) {
+                    total += n;
+                    if (total > MAX_IMPORTED_PACKAGE) throw new IOException("Файл больше 512 МБ");
+                    out.write(buffer, 0, n);
+                }
+            }
+        } catch (IOException | RuntimeException e) {
             part.delete();
             toast("Не удалось добавить: " + e.getMessage());
+            return;
+        }
+        if (total == 0) {
+            part.delete();
+            toast("Файл пуст.");
             return;
         }
         if (dir.equals(packsDir())) {
@@ -1693,27 +1814,42 @@ public class LauncherActivity extends Activity {
                 return;
             }
         }
-        target.delete();
+
+        if (backup.exists()) {
+            if (target.exists()) delete(backup);
+            else if (!backup.renameTo(target)) {
+                part.delete();
+                toast("Не удалось восстановить предыдущий файл " + name);
+                return;
+            }
+        }
+        if (target.exists() && !target.renameTo(backup)) {
+            part.delete();
+            toast("Не удалось сохранить предыдущий файл " + name);
+            return;
+        }
         if (!part.renameTo(target)) {
             part.delete();
+            if (backup.exists()) backup.renameTo(target);
             toast("Не удалось сохранить " + name);
             return;
         }
+        delete(backup);
         show(after);
         toast(name + " добавлен. " + done);
     }
 
     @Override
     protected void onActivityResult(int request, int result, Intent data) {
-        if (request == PICK_MOD && result == RESULT_OK && data != null) {
+        if (request == PICK_MOD && result == RESULT_OK && data != null && data.getData() != null) {
             addPackage(data.getData(), modsDir(), ".hmod", MODS, "Включи его в игре: Options → Mods.");
             return;
         }
-        if (request == PICK_PACK && result == RESULT_OK && data != null) {
+        if (request == PICK_PACK && result == RESULT_OK && data != null && data.getData() != null) {
             addPackage(data.getData(), packsDir(), ".zip", PACKS, "Включи его на этой странице или в игре.");
             return;
         }
-        if (request != PICK_ZIP || result != RESULT_OK || data == null) return;
+        if (request != PICK_ZIP || result != RESULT_OK || data == null || data.getData() == null) return;
         Uri uri = data.getData();
         importing = true;
         setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LOCKED);
@@ -1738,57 +1874,234 @@ public class LauncherActivity extends Activity {
         }).start();
     }
 
-    /** Unpacks into a temporary folder first, so a broken archive leaves the old resources alone. */
+    /** Safely unpacks a resource archive and replaces the previous version only after validation. */
     private void unpack(Uri uri) throws IOException {
         File temp = new File(shared, "import.tmp");
         delete(temp);
+        if (!temp.mkdirs() && !temp.isDirectory()) throw new IOException("не создать временную папку импорта");
         String root = temp.getCanonicalPath() + File.separator;
         byte[] buffer = new byte[1 << 16];
+        long expanded = 0;
         int count = 0;
-        try (InputStream in = getContentResolver().openInputStream(uri);
-             ZipInputStream zip = new ZipInputStream(in)) {
-            for (ZipEntry entry; (entry = zip.getNextEntry()) != null; ) {
-                if (entry.isDirectory()) continue;
-                File out = new File(temp, entry.getName());
-                if (!out.getCanonicalPath().startsWith(root)) throw new IOException("плохой путь в архиве");
-                File dir = out.getParentFile();
-                if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("не создать " + dir);
-                try (OutputStream stream = new FileOutputStream(out)) {
-                    for (int n; (n = zip.read(buffer)) > 0; ) stream.write(buffer, 0, n);
+        int entries = 0;
+        try {
+            InputStream source = getContentResolver().openInputStream(uri);
+            if (source == null) throw new IOException("Не удалось открыть выбранный ZIP");
+            InputStream bounded = new java.io.FilterInputStream(source) {
+                private long total;
+
+                private void account(long amount) throws IOException {
+                    total += amount;
+                    if (total > MAX_RESOURCE_ARCHIVE) {
+                        throw new IOException("сжатый ZIP больше 3 ГБ");
+                    }
                 }
-                if (++count % 250 == 0) {
-                    int done = count;
-                    runOnUiThread(() -> {
-                        if (status != null) status.setText("Распаковываю: " + done + " файлов");
-                    });
+
+                @Override public int read() throws IOException {
+                    int value = super.read();
+                    if (value != -1) account(1);
+                    return value;
+                }
+
+                @Override public int read(byte[] bytes, int offset, int length) throws IOException {
+                    int count = super.read(bytes, offset, length);
+                    if (count > 0) account(count);
+                    return count;
+                }
+            };
+            try (InputStream in = bounded; ZipInputStream zip = new ZipInputStream(in)) {
+                for (ZipEntry entry; (entry = zip.getNextEntry()) != null; ) {
+                    if (++entries > MAX_RESOURCE_FILES) throw new IOException("в ZIP слишком много элементов");
+                    String name = entry.getName();
+                    if (name == null || name.isEmpty() || name.startsWith("/")
+                            || name.contains("\\") || name.indexOf('\0') >= 0) {
+                        throw new IOException("недопустимое имя файла в ZIP");
+                    }
+                    String[] pathParts = name.split("/", -1);
+                    for (int i = 0; i < pathParts.length; i++) {
+                        String part = pathParts[i];
+                        if (part.equals(".") || part.equals("..")
+                                || (part.isEmpty() && i != pathParts.length - 1)) {
+                            throw new IOException("недопустимый сегмент пути в ZIP");
+                        }
+                    }
+                    File outFile = new File(temp, name);
+                    if (!outFile.getCanonicalPath().startsWith(root)) {
+                        throw new IOException("плохой путь в архиве");
+                    }
+                    if (entry.isDirectory()) {
+                        if (!outFile.isDirectory() && !outFile.mkdirs()) throw new IOException("не создать " + outFile);
+                        continue;
+                    }
+                    if (++count > MAX_RESOURCE_FILES) throw new IOException("в архиве слишком много файлов");
+                    if (entry.getSize() > MAX_RESOURCE_EXPANDED) throw new IOException("один файл в архиве слишком большой");
+                    if (outFile.exists()) throw new IOException("повторяющийся файл в архиве: " + name);
+                    File parent = outFile.getParentFile();
+                    if (!parent.isDirectory() && !parent.mkdirs()) throw new IOException("не создать " + parent);
+                    try (OutputStream stream = new FileOutputStream(outFile)) {
+                        for (int n; (n = zip.read(buffer)) != -1; ) {
+                            expanded += n;
+                            if (expanded > MAX_RESOURCE_EXPANDED) {
+                                throw new IOException("распакованный архив больше 6 ГБ");
+                            }
+                            stream.write(buffer, 0, n);
+                        }
+                    }
+                    if (count % 250 == 0) {
+                        int done = count;
+                        runOnUiThread(() -> {
+                            if (status != null) status.setText("Распаковываю: " + done + " файлов");
+                        });
+                    }
+                    zip.closeEntry();
                 }
             }
-        }
-        File[] roots = temp.listFiles();
-        File fresh = null;
-        String version = null;
-        if (roots != null) {
-            for (File candidate : roots) {
-                if (candidate.isDirectory() && candidate.getName().matches("[A-Za-z0-9._-]+")
-                        && new File(candidate, "horizon-resources.json").isFile()) {
-                    fresh = candidate;
-                    version = candidate.getName();
-                    break;
+            File[] roots = temp.listFiles();
+            if (roots == null || roots.length != 1 || !roots[0].isDirectory()) {
+                throw new IOException("архив должен содержать одну корневую папку версии");
+            }
+            File fresh = roots[0];
+            String version = fresh.getName();
+            if (!version.matches("[A-Za-z0-9._-]+")) throw new IOException("неверное имя версии ресурсов");
+            File metadata = new File(fresh, "horizon-resources.json");
+            if (!metadata.isFile() || metadata.length() <= 0 || metadata.length() > (1 << 20)) {
+                throw new IOException("в архиве нет корректного horizon-resources.json");
+            }
+            JSONObject resourceInfo;
+            try (InputStream in = new java.io.FileInputStream(metadata)) {
+                ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+                for (int n; (n = in.read(buffer)) != -1; ) {
+                    if (bytes.size() + n > (1 << 20)) throw new IOException("manifest ресурсов слишком большой");
+                    bytes.write(buffer, 0, n);
+                }
+                resourceInfo = new JSONObject(bytes.toString("UTF-8"));
+            } catch (JSONException e) {
+                throw new IOException("manifest ресурсов повреждён", e);
+            }
+            int expectedSchema = expectedResourceSchema();
+            if (expectedSchema <= 0) {
+                throw new IOException("в APK не найден ожидаемый формат ресурсов Horizon");
+            }
+            if (resourceInfo.optInt("schema", -1) != expectedSchema) {
+                throw new IOException("несовместимая schema ресурсов: получено "
+                        + resourceInfo.optInt("schema", -1) + ", APK ожидает " + expectedSchema);
+            }
+            if (!version.equals(resourceInfo.optString("minecraft", ""))) {
+                throw new IOException("папка ресурсов " + version
+                        + " не совпадает с Minecraft-версией в manifest");
+            }
+            String commit = installedBuild()[1];
+            if (!commit.matches("[0-9a-fA-F]{40}")) {
+                throw new IOException("не удалось определить commit Horizon текущего APK");
+            }
+            File embeddedCommit = new File(fresh, "tnlom-horizon-commit.txt");
+            if (!embeddedCommit.isFile() || embeddedCommit.length() > 128) {
+                throw new IOException("в ZIP нет commit-маркера. Создай архив скриптом prepare_on_phone.py --zip");
+            }
+            try (InputStream in = new FileInputStream(embeddedCommit)) {
+                byte[] bytes = new byte[128];
+                int n = in.read(bytes);
+                String actual = n > 0 ? new String(bytes, 0, n, StandardCharsets.UTF_8).trim() : "";
+                if (!actual.equalsIgnoreCase(commit)) {
+                    throw new IOException("ZIP создан для другого commit Horizon (" + actual + ")");
                 }
             }
-        }
-        if (fresh == null) {
+            if (!embeddedCommit.delete()) {
+                throw new IOException("не удалось убрать служебный commit-маркер из папки ресурсов");
+            }
+            File markerDir = new File(shared, ".tnlom-commits");
+            if (!markerDir.isDirectory() && !markerDir.mkdirs()) {
+                throw new IOException("не удалось создать папку меток ресурсов");
+            }
+            File marker = new File(markerDir, version + ".txt");
+            File markerTemp = new File(markerDir, version + ".part");
+            File markerBackup = new File(markerDir, version + ".previous");
+            File target = new File(shared, version);
+            File backup = new File(shared, version + ".previous");
+            File current = new File(shared, "current-version.txt");
+            File currentTemp = new File(shared, "current-version.txt.part");
+            boolean targetMatches = resourcesMatchInstalledBuild(target);
+            boolean markerTempMatches = false;
+            if (markerTemp.isFile() && markerTemp.length() <= 128) {
+                try (InputStream in = new FileInputStream(markerTemp)) {
+                    byte[] bytes = new byte[128];
+                    int n = in.read(bytes);
+                    markerTempMatches = n > 0 && new String(bytes, 0, n, StandardCharsets.UTF_8)
+                            .trim().equalsIgnoreCase(commit);
+                }
+            }
+            if (backup.exists()) {
+                if (target.exists() && targetMatches) {
+                    delete(backup);
+                    delete(markerBackup);
+                } else {
+                    if (target.exists()) delete(target);
+                    if (!backup.renameTo(target)) {
+                        throw new IOException("не удалось восстановить предыдущую папку ресурсов");
+                    }
+                    if (markerBackup.exists()) {
+                        delete(marker);
+                        if (!markerBackup.renameTo(marker)) {
+                            throw new IOException("не удалось восстановить метку предыдущих ресурсов");
+                        }
+                    }
+                }
+            } else if (target.exists() && !marker.exists() && markerTempMatches) {
+                if (!markerTemp.renameTo(marker)) {
+                    throw new IOException("не удалось завершить восстановление commit-метки ресурсов");
+                }
+                delete(markerBackup);
+            } else if (markerBackup.exists()) {
+                if (marker.exists()) delete(markerBackup);
+                else if (!markerBackup.renameTo(marker)) {
+                    throw new IOException("не удалось восстановить метку ресурсов");
+                }
+            }
+            delete(markerTemp);
+            delete(currentTemp);
+            try (FileOutputStream markerOut = new FileOutputStream(markerTemp)) {
+                markerOut.write((commit + "\\n").getBytes(StandardCharsets.UTF_8));
+            }
+            boolean hadTarget = target.exists();
+            boolean hadMarker = marker.exists();
+            if (hadTarget && !target.renameTo(backup)) {
+                delete(markerTemp);
+                throw new IOException("не удалось сохранить предыдущую папку ресурсов");
+            }
+            if (hadMarker && !marker.renameTo(markerBackup)) {
+                if (hadTarget && backup.exists()) backup.renameTo(target);
+                delete(markerTemp);
+                throw new IOException("не удалось сохранить метку старых ресурсов");
+            }
+            if (!fresh.renameTo(target)) {
+                if (hadMarker && markerBackup.exists()) markerBackup.renameTo(marker);
+                if (hadTarget && backup.exists()) backup.renameTo(target);
+                delete(markerTemp);
+                throw new IOException("не удалось установить новые ресурсы");
+            }
+            if (!markerTemp.renameTo(marker)) {
+                delete(target);
+                if (hadTarget && backup.exists()) backup.renameTo(target);
+                if (hadMarker && markerBackup.exists()) markerBackup.renameTo(marker);
+                throw new IOException("не удалось сохранить commit-метку ресурсов");
+            }
+            try (FileOutputStream selected = new FileOutputStream(currentTemp)) {
+                selected.write((version + "\\n").getBytes(StandardCharsets.UTF_8));
+            }
+            if (!currentTemp.renameTo(current)) {
+                delete(target);
+                delete(marker);
+                if (hadTarget && backup.exists()) backup.renameTo(target);
+                if (hadMarker && markerBackup.exists()) markerBackup.renameTo(marker);
+                delete(currentTemp);
+                throw new IOException("не удалось выбрать версию ресурсов");
+            }
+            delete(backup);
+            delete(markerBackup);
+            prefs.edit().putString("minecraftVersion", version).apply();
+        } finally {
             delete(temp);
-            throw new IOException("в архиве не найдена папка версии с horizon-resources.json");
         }
-        File target = new File(shared, version);
-        delete(target);
-        if (!fresh.renameTo(target)) throw new IOException("не переименовать " + fresh);
-        prefs.edit().putString("minecraftVersion", version).apply();
-        try (FileOutputStream selected = new FileOutputStream(new File(shared, "current-version.txt"))) {
-            selected.write(version.getBytes(StandardCharsets.UTF_8));
-        }
-        delete(temp);
     }
 
     private static void delete(File file) {

@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
-"""Prepare the newest Minecraft resource set compatible with a selected Horizon build on Android/Termux.
+"""Prepare resources for the exact Horizon commit on Android/Termux or inside TNLOM.
 
-The user selects Horizon only. Minecraft candidates are probed newest-first against
-locally installed, Mojang-checksummed client JARs. The first successful preparation
-is installed and optionally archived as Horizon-<full-commit>.zip.
+Uses a matching local Minecraft installation when present; otherwise it downloads the
+locked client and assets from Mojang. Nothing is published or redistributed by this script.
 """
 import argparse
 import hashlib
@@ -12,9 +11,12 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 import urllib.request
 import zipfile
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
+from urllib.parse import urlparse
 
 MOJANG_MANIFEST = "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json"
 MIRROR_API = "https://api.github.com/repos/pudgerinno/TNLOM-horizon-mirror/releases?per_page=40"
@@ -37,18 +39,42 @@ def sha1(path):
     return h.hexdigest()
 
 
-def fetch(url, path, digest):
+def fetch(url, path, digest, expected_size=None, max_bytes=3 << 30):
     path = Path(path)
-    if path.is_file() and sha1(path) == digest:
+    if not isinstance(url, str) or urlparse(url).scheme != "https":
+        raise RuntimeError("Разрешены только HTTPS-загрузки официальных файлов.")
+    if not isinstance(digest, str) or len(digest) != 40 or any(c not in "0123456789abcdef" for c in digest.lower()):
+        raise RuntimeError("Некорректная SHA-1 контрольная сумма в метаданных.")
+    if expected_size is not None and (int(expected_size) < 0 or int(expected_size) > max_bytes):
+        raise RuntimeError(f"Некорректный или слишком большой размер файла: {expected_size}")
+    if path.is_file() and sha1(path) == digest and (
+            expected_size is None or path.stat().st_size == int(expected_size)):
         return
     path.parent.mkdir(parents=True, exist_ok=True)
     part = path.with_name(path.name + ".part")
-    with urllib.request.urlopen(url, timeout=120) as r, open(part, "wb") as f:
-        shutil.copyfileobj(r, f)
-    if sha1(part) != digest:
+    part.unlink(missing_ok=True)
+    got = 0
+    try:
+        with urllib.request.urlopen(url, timeout=120) as response, part.open("wb") as output:
+            length = response.headers.get("Content-Length")
+            if length and int(length) > max_bytes:
+                raise RuntimeError(f"Сервер объявил слишком большой файл: {length} байт")
+            while True:
+                block = response.read(1 << 20)
+                if not block:
+                    break
+                got += len(block)
+                if got > max_bytes or (expected_size is not None and got > int(expected_size)):
+                    raise RuntimeError("Загрузка превысила ожидаемый размер.")
+                output.write(block)
+        if expected_size is not None and got != int(expected_size):
+            raise RuntimeError(f"Размер файла {got} не совпал с ожидаемым {expected_size}.")
+        if sha1(part) != digest:
+            raise RuntimeError(f"Не сошлась контрольная сумма: {url}")
+        part.replace(path)
+    except Exception:
         part.unlink(missing_ok=True)
-        raise RuntimeError(f"Не сошлась контрольная сумма: {url}")
-    part.replace(path)
+        raise
 
 
 def minecraft_dirs(supplied_path=None):
@@ -76,6 +102,77 @@ def find_minecraft(version, client_sha1, candidates):
         except OSError:
             pass
     return None
+
+
+def download_official_game(entry, mc_dir):
+    """Download the pinned Minecraft client and its assets directly from Mojang."""
+    version = entry["id"]
+    version_json = WORK / f"{version}.json"
+    fetch(entry["url"], version_json, entry["sha1"], entry.get("size"))
+    meta = json.loads(version_json.read_text(encoding="utf-8"))
+
+    client = meta.get("downloads", {}).get("client")
+    if not client:
+        raise RuntimeError(f"В метаданных Mojang нет client JAR для Minecraft {version}")
+    client_path = mc_dir / "versions" / version / f"{version}.jar"
+    fetch(client["url"], client_path, client["sha1"], client.get("size"))
+    print(f"Официальный client JAR Minecraft {version}: {client_path.stat().st_size // (1 << 20)} МБ")
+
+    index_meta = meta.get("assetIndex")
+    if not index_meta:
+        raise RuntimeError(f"В метаданных Mojang нет asset index для Minecraft {version}")
+    index_path = mc_dir / "assets" / "indexes" / f"{index_meta['id']}.json"
+    fetch(index_meta["url"], index_path, index_meta["sha1"], index_meta.get("size"))
+    index = json.loads(index_path.read_text(encoding="utf-8"))
+    objects = index.get("objects", {})
+    if not objects:
+        raise RuntimeError("Официальный asset index пуст или повреждён")
+
+    needed_by_hash = {}
+    total = 0
+    for item in objects.values():
+        digest = item.get("hash", "")
+        size = int(item.get("size", 0))
+        if not (len(digest) == 40 and all(c in "0123456789abcdef" for c in digest)) or size < 0:
+            raise RuntimeError("Некорректный объект в официальном asset index")
+        target = mc_dir / "assets" / "objects" / digest[:2] / digest
+        previous = needed_by_hash.get(digest)
+        if previous is not None and previous[1] != size:
+            raise RuntimeError(f"Один SHA-1 в asset index имеет разные размеры: {digest}")
+        if not target.is_file() or target.stat().st_size != size or sha1(target) != digest:
+            needed_by_hash[digest] = (digest, size, target)
+    needed = list(needed_by_hash.values())
+    total = sum(size for _, size, _ in needed)
+
+    # Keep room for the compiler, downloaded crates and generated resource tree.
+    free = shutil.disk_usage(mc_dir if mc_dir.exists() else mc_dir.parent).free
+    reserve = 2 * (1 << 30)
+    if free < total + reserve:
+        raise RuntimeError(
+            f"Не хватает места: для игровых assets нужно ещё около {total // (1 << 20)} МБ "
+            f"и минимум {reserve // (1 << 20)} МБ запаса; свободно {free // (1 << 20)} МБ"
+        )
+
+    print(f"Загружаю официальные игровые assets Mojang: {len(needed)} файлов, около {total // (1 << 20)} МБ")
+    done = 0
+    progress_lock = threading.Lock()
+
+    def get_object(item):
+        digest, size, target = item
+        fetch(f"https://resources.download.minecraft.net/{digest[:2]}/{digest}", target, digest, size)
+        if target.stat().st_size != size:
+            raise RuntimeError(f"Размер asset {digest} не совпал с Mojang manifest")
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        futures = [pool.submit(get_object, item) for item in needed]
+        for future in as_completed(futures):
+            future.result()
+            with progress_lock:
+                done += 1
+                if done % 250 == 0 or done == len(needed):
+                    print(f"Assets: {done}/{len(needed)}")
+
+    print(f"Официальные игровые данные Minecraft {version} готовы: {mc_dir}")
 
 
 def resolve_horizon_ref(horizon_ref):
@@ -114,7 +211,7 @@ def prepare_candidate(version_entry, mc_dirs, libraries, env):
         return None
 
     server = WORK / f"server-{version_id}.jar"
-    fetch(server_meta["url"], server, server_meta["sha1"])
+    fetch(server_meta["url"], server, server_meta["sha1"], server_meta.get("size"))
 
     wanted = []
     for item in meta.get("libraries", []):
@@ -128,7 +225,7 @@ def prepare_candidate(version_entry, mc_dirs, libraries, env):
             wanted.append(artifact)
     for i, artifact in enumerate(wanted, 1):
         print(f"\rБиблиотеки {version_id}: {i}/{len(wanted)}", end="", flush=True)
-        fetch(artifact["url"], libraries / artifact["path"], artifact["sha1"])
+        fetch(artifact["url"], libraries / artifact["path"], artifact["sha1"], artifact.get("size"))
     print()
 
     out = WORK / "prepared" / version_id
@@ -143,14 +240,19 @@ def prepare_candidate(version_entry, mc_dirs, libraries, env):
         raise RuntimeError(f"Horizon не создал horizon-resources.json для Minecraft {version_id}")
     resource_meta = json.loads(metadata_path.read_text(encoding="utf-8"))
     schema = resource_meta.get("schema")
-    if not isinstance(schema, int) or schema <= 0:
-        raise RuntimeError(f"У ресурсов Minecraft {version_id} отсутствует корректная schema")
+    if not isinstance(schema, int) or schema != expected_schema:
+        raise RuntimeError(
+            f"У ресурсов Minecraft {version_id} schema={schema!r}, "
+            f"ожидалась schema={expected_schema} для Horizon {actual_commit}"
+        )
     return version_id, out, schema
 
 
 def main():
-    if "com.termux" not in os.environ.get("PREFIX", ""):
-        sys.exit("Этот скрипт запускается только в Termux на телефоне.")
+    in_app = os.environ.get("TNLOM_IN_APP") == "1"
+    prefix = Path(os.environ.get("PREFIX", "/data/data/com.termux/files/usr"))
+    if "com.termux" not in os.environ.get("PREFIX", "") and not in_app:
+        sys.exit("Этот скрипт запускается в Termux или из встроенного сборщика TNLOM.")
     parser = argparse.ArgumentParser(description="Подготовить самый новый совместимый набор ресурсов для Horizon")
     parser.add_argument("--horizon-ref", help="Horizon mirror release tag or full source commit (latest mirror release when omitted)")
     parser.add_argument("--zip", action="store_true", help="also create Horizon-<full-commit>.zip")
@@ -166,14 +268,24 @@ def main():
 
     commit_ref = resolve_horizon_ref(args.horizon_ref)
     if not (SRC / ".git").is_dir():
+        shutil.rmtree(SRC, ignore_errors=True)
         run("git", "clone", "--filter=blob:none", REPO, SRC)
-    run("git", "-C", SRC, "checkout", "-f", commit_ref)
+        run("git", "-C", SRC, "checkout", "--force", "--detach", commit_ref)
+    else:
+        run("git", "-C", SRC, "fetch", "--depth=1", "origin", commit_ref)
+        run("git", "-C", SRC, "checkout", "--force", "--detach", "FETCH_HEAD")
     actual_commit = subprocess.check_output(["git", "-C", str(SRC), "rev-parse", "HEAD"], text=True).strip()
     print("Horizon:", args.horizon_ref or "latest", actual_commit)
 
     # На Android блокировка файлов в std может быть не реализована: тогда работаем без неё.
     lib = SRC / "crates/horizon-prepare/src/lib.rs"
     source = lib.read_text()
+    import re
+    schema_match = re.search(r"pub const SCHEMA: i64 = ([0-9]+);", source)
+    if not schema_match:
+        raise RuntimeError("Не удалось определить schema ресурсов для этого commit Horizon")
+    expected_schema = int(schema_match.group(1))
+    print(f"Ожидаемая schema Horizon: {expected_schema}")
     old = "Err(fs::TryLockError::Error(e)) => return Err(error(e)),"
     if old not in source:
         sys.exit("Исходники Horizon не те, что ожидались.")
@@ -182,43 +294,136 @@ def main():
         "Err(fs::TryLockError::Error(e)) if e.kind() == std::io::ErrorKind::Unsupported => {}\n        " + old,
     ))
 
+    lock_data = json.loads((SRC / "research-lock.json").read_text(encoding="utf-8"))
+    locked_version = lock_data.get("minecraft", {}).get("version")
+    entry = next((item for item in releases if item.get("id") == locked_version), None)
+    if not entry:
+        raise RuntimeError(f"Minecraft {locked_version!r}, закреплённый в Horizon, отсутствует в официальном Mojang manifest")
+
     mc_dirs = minecraft_dirs(args.minecraft_dir)
-    print("Проверяю Minecraft release-версии от новых к старым; выбор версии вручную не требуется.")
-    run("pkg", "install", "-y", "git", "rust", "openjdk-25")
-    run("termux-wake-lock")
-    env = dict(os.environ, RUSTFLAGS="", HORIZON_PREPARE_JOBS="1",
-               JAVA_HOME=f"{os.environ['PREFIX']}/lib/jvm/java-25-openjdk")
-    if not Path(env["JAVA_HOME"]).is_dir():
-        del env["JAVA_HOME"]
+    print(f"Для Horizon {actual_commit} закреплена Minecraft {locked_version}; проверяю только эту версию.")
+    if in_app:
+        required = [prefix / "bin/rustc", prefix / "bin/cargo", prefix / "bin/git",
+                    prefix / "bin/python3"]
+        missing = [str(path) for path in required if not path.is_file()]
+        if missing:
+            raise RuntimeError("Встроенный toolchain неполный: " + ", ".join(missing) +
+                               ". Обнови пакет toolchain в GitHub Actions.")
+    else:
+        run("pkg", "install", "-y", "git", "rust", "openjdk-25")
+    wake_locked = False
+    if not in_app and shutil.which("termux-wake-lock"):
+        run("termux-wake-lock")
+        wake_locked = True
+    java_home = os.environ.get("JAVA_HOME") or str(prefix / "lib/jvm/java-25-openjdk")
+    if not (Path(java_home) / "bin/javac").is_file() or not (Path(java_home) / "bin/java").is_file():
+        raise RuntimeError(f"Для подготовки ресурсов нужен полный JDK 25 с javac и java: {java_home}")
+    env = dict(os.environ, RUSTFLAGS="", HORIZON_PREPARE_JOBS="1", JAVA_HOME=java_home)
+    ca_bundle = prefix / "etc/tls/cert.pem"
+    if ca_bundle.is_file():
+        env["SSL_CERT_FILE"] = str(ca_bundle)
+        env["GIT_SSL_CAINFO"] = str(ca_bundle)
+        env["CARGO_HTTP_CAINFO"] = str(ca_bundle)
+    ca_bundle = prefix / "etc/tls/cert.pem"
+    if ca_bundle.is_file():
+        env["SSL_CERT_FILE"] = str(ca_bundle)
+        env["GIT_SSL_CAINFO"] = str(ca_bundle)
+        env["CARGO_HTTP_CAINFO"] = str(ca_bundle)
     try:
+        print("Собираю horizon-prepare; это может занять заметное время и место на диске.")
         run("cargo", "build", "--release", "-p", "horizon-prepare", cwd=SRC, env=env)
         libraries = WORK / "libraries"
         selected = None
-        for entry in releases:
-            version_id = entry.get("id", "")
-            if not version_id:
-                continue
-            print(f"\nПроверяю совместимость Minecraft {version_id} + Horizon {actual_commit}")
+        version_json = WORK / f"{locked_version}.json"
+        fetch(entry["url"], version_json, entry["sha1"], entry.get("size"))
+        client_sha1 = json.loads(version_json.read_text(encoding="utf-8")) \
+            .get("downloads", {}).get("client", {}).get("sha1", "")
+        local = find_minecraft(locked_version, client_sha1, mc_dirs) if client_sha1 else None
+        if local:
+            print(f"Использую локальные файлы Minecraft: {local}")
             try:
-                selected = prepare_candidate(entry, mc_dirs, libraries, env)
+                selected = prepare_candidate(entry, [local], libraries, env)
             except (subprocess.CalledProcessError, RuntimeError, OSError, ValueError, KeyError) as error:
-                print(f"Minecraft {version_id} не подошёл: {error}")
-                selected = None
-            if selected:
-                break
+                print(f"Локальные данные Minecraft неполные; загружаю официальные файлы Mojang: {error}")
         if not selected:
-            sys.exit("Не удалось подготовить ресурсы: нет локальной версии Minecraft, совместимой с выбранным Horizon.")
+            official = WORK / "minecraft"
+            download_official_game(entry, official)
+            selected = prepare_candidate(entry, [official], libraries, env)
 
         version_id, out, schema = selected
         print(f"Выбрана совместимая версия Minecraft {version_id}; resource schema={schema}.")
         print("Копирую в /sdcard/Horizon ...")
         SHARED.mkdir(parents=True, exist_ok=True)
         target = SHARED / version_id
-        shutil.rmtree(target, ignore_errors=True)
-        shutil.copytree(out, target, copy_function=shutil.copyfile,
+        staging = SHARED / (version_id + ".new")
+        backup = SHARED / (version_id + ".previous")
+        marker_dir = SHARED / ".tnlom-commits"
+        marker_dir.mkdir(parents=True, exist_ok=True)
+        marker = marker_dir / f"{version_id}.txt"
+        marker_tmp = marker_dir / f"{version_id}.part"
+        marker_backup = marker_dir / f"{version_id}.previous"
+
+        # Recover an interrupted install. Keep a backup until both the resource tree
+        # and its commit marker describe this exact Horizon commit.
+        marker_is_current = False
+        if marker.is_file() and marker.stat().st_size <= 128:
+            marker_is_current = marker.read_text(encoding="utf-8").strip() == actual_commit
+        if backup.exists():
+            if target.exists() and marker_is_current:
+                shutil.rmtree(backup, ignore_errors=True)
+                marker_backup.unlink(missing_ok=True)
+            else:
+                if target.exists():
+                    shutil.rmtree(target, ignore_errors=True)
+                backup.rename(target)
+                if marker_backup.exists():
+                    marker.unlink(missing_ok=True)
+                    marker_backup.replace(marker)
+        elif target.exists() and not marker.exists() and marker_tmp.is_file() \
+                and not staging.exists() \
+                and marker_tmp.read_text(encoding="utf-8").strip() == actual_commit:
+            # First install had no previous folder: finish its commit marker.
+            marker_tmp.replace(marker)
+            marker_backup.unlink(missing_ok=True)
+        elif marker_backup.exists():
+            if marker.exists():
+                marker_backup.unlink(missing_ok=True)
+            else:
+                marker_backup.replace(marker)
+        shutil.rmtree(staging, ignore_errors=True)
+        shutil.copytree(out, staging, copy_function=shutil.copyfile,
                         ignore=shutil.ignore_patterns(".horizon-prepare.lock"))
-        with open(SHARED / "current-version.txt", "w", encoding="utf-8") as f:
-            f.write(version_id)
+        if not (staging / "horizon-resources.json").is_file():
+            raise RuntimeError("В подготовленных ресурсах отсутствует horizon-resources.json")
+        current = SHARED / "current-version.txt"
+        current_tmp = SHARED / "current-version.txt.part"
+        marker_tmp.write_text(actual_commit + "\\n", encoding="utf-8")
+        old_moved = False
+        old_marker_moved = False
+        try:
+            if target.exists():
+                target.rename(backup)
+                old_moved = True
+            if marker.exists():
+                marker.rename(marker_backup)
+                old_marker_moved = True
+            staging.rename(target)
+            marker_tmp.replace(marker)
+            current_tmp.write_text(version_id + "\\n", encoding="utf-8")
+            current_tmp.replace(current)
+        except Exception:
+            if target.exists():
+                shutil.rmtree(target, ignore_errors=True)
+            if marker.exists():
+                marker.unlink(missing_ok=True)
+            if old_moved and backup.exists():
+                backup.rename(target)
+            if old_marker_moved and marker_backup.exists():
+                marker_backup.replace(marker)
+            raise
+        shutil.rmtree(backup, ignore_errors=True)
+        marker_backup.unlink(missing_ok=True)
+        marker_tmp.unlink(missing_ok=True)
         if args.zip:
             archive = SHARED / f"Horizon-{actual_commit}.zip"
             print(f"Создаю архив {archive} ...")
@@ -226,13 +431,16 @@ def main():
                 for file in sorted(target.rglob("*")):
                     if file.is_file() and file.name != ".horizon-prepare.lock":
                         z.write(file, (Path(version_id) / file.relative_to(target)).as_posix())
+                z.writestr((Path(version_id) / "tnlom-horizon-commit.txt").as_posix(),
+                           actual_commit + "\\n")
             print(f"Архив готов: {archive} ({archive.stat().st_size} байт)")
         print("Готово. Открой Horizon и нажми «Играть».")
     finally:
-        try:
-            run("termux-wake-unlock")
-        except Exception:
-            pass
+        if wake_locked and shutil.which("termux-wake-unlock"):
+            try:
+                run("termux-wake-unlock")
+            except Exception:
+                pass
 
 
 if __name__ == "__main__":

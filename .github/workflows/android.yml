@@ -13,6 +13,8 @@ on:
         default: "26.3.11579264"
   push:
     branches: [main]
+  pull_request:
+    branches: [main]
 
 permissions:
   contents: write
@@ -31,6 +33,9 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
+
+      - name: Validate on-device resource preparer
+        run: python3 -m py_compile phone/prepare_on_phone.py
 
       - name: Resolve Horizon source and apply Android patches
         id: source
@@ -77,7 +82,14 @@ jobs:
             || { echo "::error::Unsupported winit version"; exit 1; }
 
           mkdir -p android/app/src/main/assets
+          schema="$(sed -nE 's/^pub const SCHEMA: i64 = ([0-9]+);$/\1/p' horizon/crates/horizon-prepare/src/lib.rs | head -1)"
+          [[ "$schema" =~ ^[1-9][0-9]*$ ]] || {
+            echo "::error::Не удалось определить schema ресурсов в Horizon $full"
+            exit 1
+          }
           printf '%s\n%s\n' "$label" "$full" > android/app/src/main/assets/horizon_version.txt
+          printf '%s\n' "$schema" > android/app/src/main/assets/horizon_resource_schema.txt
+          cp phone/prepare_on_phone.py android/app/src/main/assets/prepare_on_phone.py
           echo "label=$label" >> "$GITHUB_OUTPUT"
           echo "commit=$full" >> "$GITHUB_OUTPUT"
           echo "release_tag=android-${full:0:12}" >> "$GITHUB_OUTPUT"
@@ -114,8 +126,14 @@ jobs:
             "ndk;$NDK_VERSION" "platforms;android-34" "build-tools;34.0.0"
           sdkmanager_status=${PIPESTATUS[1]}
           set -o pipefail
-          exit "$sdkmanager_status"
-          test -d "$SDK/ndk/$NDK_VERSION"
+          if [ "$sdkmanager_status" -ne 0 ]; then
+            echo "::error::sdkmanager завершился с кодом $sdkmanager_status"
+            exit "$sdkmanager_status"
+          fi
+          test -d "$SDK/ndk/$NDK_VERSION" || {
+            echo "::error::NDK $NDK_VERSION не найден после установки"
+            exit 1
+          }
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -225,6 +243,8 @@ jobs:
           "$APKSIGNER" verify --verbose "release/Horizon-${LABEL}.apk"
           unzip -l "release/Horizon-${LABEL}.apk" | grep -q 'lib/arm64-v8a/libhorizon_android.so'
           unzip -l "release/Horizon-${LABEL}.apk" | grep -q 'assets/jre.zip'
+          unzip -l "release/Horizon-${LABEL}.apk" | grep -q 'assets/prepare_on_phone.py'
+          unzip -l "release/Horizon-${LABEL}.apk" | grep -q 'assets/horizon_resource_schema.txt'
           (cd release && sha256sum -c SHA256SUMS)
 
       - uses: actions/upload-artifact@v4

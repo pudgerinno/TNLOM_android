@@ -1,0 +1,20 @@
+# Android / Gradle
+.gradle/
+**/build/
+local.properties
+*.iml
+.idea/
+
+# Generated assets and native outputs
+android/app/src/main/assets/jre.zip
+android/app/src/main/jniLibs/arm64-v8a/*.so
+*.apk
+*.aab
+
+# Python
+__pycache__/
+*.py[cod]
+
+# Local build scratch
+horizon-phone/
+toolchain-stage/

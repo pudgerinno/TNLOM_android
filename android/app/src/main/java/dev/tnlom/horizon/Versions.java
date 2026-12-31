@@ -31,17 +31,45 @@ final class Versions {
 
     /** The newest builds first. Falls back to the saved copy when the network or GitHub fails. */
     static List<Build> fetch(File cache) throws IOException, JSONException {
-        String body;
+        JSONArray array;
         try {
-            body = download();
-            try (FileOutputStream out = new FileOutputStream(cache)) {
-                out.write(body.getBytes(StandardCharsets.UTF_8));
+            String body = download();
+            array = new JSONArray(body);
+            File parent = cache.getParentFile();
+            if (parent != null && !parent.isDirectory() && !parent.mkdirs()) {
+                throw new IOException("Не удалось создать кэш каталога версий.");
             }
-        } catch (IOException e) {
-            if (!cache.isFile()) throw e;
-            body = read(new FileInputStream(cache));
+            File part = new File(parent, cache.getName() + ".part");
+            File backup = new File(parent, cache.getName() + ".previous");
+            if (backup.exists()) {
+                if (cache.exists()) backup.delete();
+                else if (!backup.renameTo(cache)) throw new IOException("Не удалось восстановить кэш каталога версий.");
+            }
+            part.delete();
+            try (FileOutputStream out = new FileOutputStream(part)) {
+                out.write(body.getBytes(StandardCharsets.UTF_8));
+                out.getFD().sync();
+            }
+            boolean hadCache = cache.exists();
+            if (hadCache && !cache.renameTo(backup)) {
+                part.delete();
+                throw new IOException("Не удалось сохранить прежний кэш каталога версий.");
+            }
+            if (!part.renameTo(cache)) {
+                if (hadCache && backup.exists()) backup.renameTo(cache);
+                part.delete();
+                throw new IOException("Не удалось обновить кэш каталога версий.");
+            }
+            backup.delete();
+        } catch (IOException | JSONException e) {
+            if (!cache.isFile()) {
+                if (e instanceof IOException) throw (IOException) e;
+                throw (JSONException) e;
+            }
+            try (InputStream in = new FileInputStream(cache)) {
+                array = new JSONArray(read(in));
+            }
         }
-        JSONArray array = new JSONArray(body);
         List<Build> list = new ArrayList<>();
         for (int i = 0; i < array.length(); i++) {
             JSONObject o = array.getJSONObject(i);
@@ -68,9 +96,16 @@ final class Versions {
         c.setReadTimeout(20000);
         c.setRequestProperty("Accept", "application/vnd.github+json");
         c.setRequestProperty("User-Agent", "TNLOM-android");
-        int code = c.getResponseCode();
-        if (code != 200) throw new IOException(code == 403 ? "GitHub временно ограничил запросы (403), попробуй позже" : "HTTP " + code);
-        return read(c.getInputStream());
+        try {
+            int code = c.getResponseCode();
+            if (code != 200) throw new IOException(code == 403
+                    ? "GitHub временно ограничил запросы (403), попробуй позже" : "HTTP " + code);
+            try (InputStream in = c.getInputStream()) {
+                return read(in);
+            }
+        } finally {
+            c.disconnect();
+        }
     }
 
     private static String read(InputStream in) throws IOException {

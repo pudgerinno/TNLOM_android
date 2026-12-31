@@ -73,23 +73,50 @@ final class Catalog {
     }
 
     static List<Project> fetch(File cache) throws IOException, JSONException {
-        byte[] data;
         try {
             ByteArrayOutputStream out = new ByteArrayOutputStream();
             get(INDEX, out, 16L << 20);
-            data = out.toByteArray();
-            try (OutputStream save = new FileOutputStream(cache)) {
-                save.write(data);
+            byte[] data = out.toByteArray();
+            List<Project> projects = parse(new JSONObject(new String(data, StandardCharsets.UTF_8)));
+
+            File parent = cache.getParentFile();
+            if (parent != null && !parent.isDirectory() && !parent.mkdirs()) {
+                throw new IOException("не создать кэш каталога");
             }
-        } catch (IOException e) {
-            if (!cache.isFile()) throw e;
+            File part = new File(parent, cache.getName() + ".part");
+            File backup = new File(parent, cache.getName() + ".previous");
+            if (backup.exists()) {
+                if (cache.exists()) backup.delete();
+                else if (!backup.renameTo(cache)) throw new IOException("не восстановить кэш каталога");
+            }
+            part.delete();
+            try (FileOutputStream save = new FileOutputStream(part)) {
+                save.write(data);
+                save.getFD().sync();
+            }
+            boolean hadCache = cache.exists();
+            if (hadCache && !cache.renameTo(backup)) {
+                part.delete();
+                throw new IOException("не сохранить старый кэш каталога");
+            }
+            if (!part.renameTo(cache)) {
+                if (hadCache && backup.exists()) backup.renameTo(cache);
+                part.delete();
+                throw new IOException("не обновить кэш каталога");
+            }
+            backup.delete();
+            return projects;
+        } catch (IOException | JSONException e) {
+            if (!cache.isFile()) {
+                if (e instanceof IOException) throw (IOException) e;
+                throw (JSONException) e;
+            }
             ByteArrayOutputStream out = new ByteArrayOutputStream();
             try (InputStream in = new FileInputStream(cache)) {
                 copy(in, out, 16L << 20);
             }
-            data = out.toByteArray();
+            return parse(new JSONObject(new String(out.toByteArray(), StandardCharsets.UTF_8)));
         }
-        return parse(new JSONObject(new String(data, StandardCharsets.UTF_8)));
     }
 
     private static List<Project> parse(JSONObject index) throws IOException, JSONException {
@@ -205,8 +232,27 @@ final class Catalog {
             if (temp.length() != project.size || !hex.toString().equals(project.sha256)) {
                 throw new IOException("файл не совпал с реестром");
             }
-            if (!temp.renameTo(new File(folder, project.file))) throw new IOException("не сохранить файл");
-            if (project.kind.equals("mod")) setEnabled(gameDir, project.id, true);
+            File target = new File(folder, project.file);
+            File backup = new File(folder, project.file + ".previous");
+            if (backup.exists()) {
+                if (target.exists()) backup.delete();
+                else if (!backup.renameTo(target)) throw new IOException("не восстановить предыдущий файл мода");
+            }
+            temp.delete();
+            boolean hadTarget = target.exists();
+            if (hadTarget && !target.renameTo(backup)) throw new IOException("не сохранить предыдущую версию");
+            if (!temp.renameTo(target)) {
+                if (hadTarget && backup.exists()) backup.renameTo(target);
+                throw new IOException("не сохранить файл");
+            }
+            try {
+                if (project.kind.equals("mod")) setEnabled(gameDir, project.id, true);
+            } catch (IOException e) {
+                target.delete();
+                if (hadTarget && backup.exists()) backup.renameTo(target);
+                throw e;
+            }
+            backup.delete();
         } catch (NoSuchAlgorithmException e) {
             throw new IOException(e);
         } finally {
@@ -228,10 +274,30 @@ final class Catalog {
             }
         }
         if (on != null) text.append("mod.").append(id).append(':').append(on).append('\n');
-        gameDir.mkdirs();
-        try (OutputStream out = new FileOutputStream(file)) {
-            out.write(text.toString().getBytes(StandardCharsets.UTF_8));
+        if (!gameDir.isDirectory() && !gameDir.mkdirs()) throw new IOException("не создать папку игры");
+        File temp = new File(gameDir, "horizon-mods.txt.part");
+        File backup = new File(gameDir, "horizon-mods.txt.previous");
+        File target = file;
+        if (backup.exists()) {
+            if (target.exists()) backup.delete();
+            else if (!backup.renameTo(target)) throw new IOException("не восстановить предыдущий список модов");
         }
+        temp.delete();
+        try (FileOutputStream out = new FileOutputStream(temp)) {
+            out.write(text.toString().getBytes(StandardCharsets.UTF_8));
+            out.getFD().sync();
+        }
+        boolean hadFile = target.exists();
+        if (hadFile && !target.renameTo(backup)) {
+            temp.delete();
+            throw new IOException("не сохранить прежний список модов");
+        }
+        if (!temp.renameTo(target)) {
+            if (hadFile && backup.exists()) backup.renameTo(target);
+            temp.delete();
+            throw new IOException("не сохранить список модов");
+        }
+        backup.delete();
     }
 
     static void get(String url, OutputStream out, long max) throws IOException {
