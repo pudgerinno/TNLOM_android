@@ -201,17 +201,22 @@ public class BuildProbeActivity extends Activity {
         }
         if (requestCode == SAVE_LOG && resultCode == RESULT_OK && data != null
                 && data.getData() != null) {
+            Uri destinationUri = data.getData();
             File logFile = new File(getFilesDir(), "build-probe.log");
-            try (InputStream in = new java.io.FileInputStream(logFile);
-                 java.io.OutputStream destination = getContentResolver().openOutputStream(data.getData())) {
-                if (destination == null) throw new IOException("Не удалось открыть файл журнала");
-                byte[] buffer = new byte[65536];
-                for (int n; (n = in.read(buffer)) != -1; ) destination.write(buffer, 0, n);
-                Toast.makeText(this, "Полный лог сохранён в выбранное место", Toast.LENGTH_LONG).show();
-            } catch (Exception e) {
-                log("Не удалось сохранить лог: " + e);
-                Toast.makeText(this, "Не удалось сохранить лог: " + e.getMessage(), Toast.LENGTH_LONG).show();
-            }
+            new Thread(() -> {
+                try (InputStream in = new java.io.FileInputStream(logFile);
+                     java.io.OutputStream destination = getContentResolver().openOutputStream(destinationUri)) {
+                    if (destination == null) throw new IOException("Не удалось открыть файл журнала");
+                    byte[] buffer = new byte[65536];
+                    for (int n; (n = in.read(buffer)) != -1; ) destination.write(buffer, 0, n);
+                    runOnUiThread(() -> Toast.makeText(
+                            this, "Полный лог сохранён в выбранное место", Toast.LENGTH_LONG).show());
+                } catch (Exception e) {
+                    runOnUiThread(() -> Toast.makeText(
+                            this, "Не удалось сохранить лог: " + e.getMessage(),
+                            Toast.LENGTH_LONG).show());
+                }
+            }, "save-full-build-log").start();
         }
         if (requestCode == PICK_PROJECT && resultCode == RESULT_OK && data != null && data.getData() != null) {
             projectTree = data.getData();
