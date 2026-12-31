@@ -1,103 +1,147 @@
-name: android-apk
+name: android-release
+
 on:
   workflow_dispatch:
     inputs:
       horizon_version:
-        description: "Версия Horizon: тег из TNLOM-horizon-mirror (nightly-2026-12-13-7ec3f5b) или коммит. Пусто = закреплённая"
+        description: "Тег из TNLOM-horizon-mirror или commit Horizon. Пусто = закреплённая версия"
         required: false
         default: ""
+      ndk_version:
+        description: "Android NDK version"
+        required: false
+        default: "26.3.11579264"
   push:
     branches: [main]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-release-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
   HORIZON_REF: d9d51e873915f3897c870f2ef2ea2e9e025f2ce1
-  NDK_VERSION: 26.3.11579264
+  NDK_VERSION: ${{ inputs.ndk_version || '26.3.11579264' }}
+
 jobs:
   apk:
+    name: Build and verify Android APK
     runs-on: ubuntu-24.04
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
-      - name: Horizon sources (chosen version) + patch
+
+      - name: Resolve Horizon source and apply Android patches
+        id: source
         env:
           INPUT_VERSION: ${{ inputs.horizon_version }}
+        shell: bash
         run: |
-          # Empty input: the pinned commit. A mirror tag ends with its commit's short hash.
-          label="закреплённая версия"; ref="$HORIZON_REF"
+          set -euo pipefail
+          label="pinned"; ref="$HORIZON_REF"
           v="$(printf '%s' "$INPUT_VERSION" | tr -d '[:space:]')"
           if [ -n "$v" ]; then
             if [[ "$v" =~ ^[0-9a-fA-F]{7,40}$ ]]; then
               ref="$v"; label="$v"
             elif [[ "$v" =~ ^[A-Za-z0-9._+-]+$ ]]; then
               git ls-remote --exit-code --tags https://github.com/pudgerinno/TNLOM-horizon-mirror "refs/tags/$v" >/dev/null \
-                || { echo "::error::тега $v нет в TNLOM-horizon-mirror"; exit 1; }
+                || { echo "::error::Тега $v нет в TNLOM-horizon-mirror"; exit 1; }
               base="${v%-mirror.*}"; ref="${base##*-}"
-              [[ "$ref" =~ ^[0-9a-f]{7,40}$ ]] || { echo "::error::в теге $v нет хеша коммита"; exit 1; }
+              [[ "$ref" =~ ^[0-9a-f]{7,40}$ ]] \
+                || { echo "::error::В теге $v нет хеша коммита"; exit 1; }
               label="$v"
             else
-              echo "::error::версия должна быть тегом зеркала или коммитом"; exit 1
+              echo "::error::Версия должна быть тегом зеркала или commit hash"; exit 1
             fi
           fi
+
           git clone https://github.com/horizon-rust/horizon horizon
-          git -C horizon checkout "$ref" || { echo "::error::коммита $ref нет в horizon-rust/horizon"; exit 1; }
+          git -C horizon checkout "$ref"
           full="$(git -C horizon rev-parse HEAD)"
-          # A patch made for exactly this commit wins; otherwise the default one (pinned commit).
           patch_file="../patches/horizon-android.patch"
-          if [ -f "patches/by-commit/${full:0:7}.patch" ]; then patch_file="../patches/by-commit/${full:0:7}.patch"; fi
-          echo "Патч: $patch_file"
-          if ! git -C horizon apply --check --whitespace=nowarn "$patch_file"; then
-            echo "::error::Патч Android не подходит к версии $label ($full). Готовые патчи: закреплённый коммит $HORIZON_REF и файлы в patches/by-commit. Для другой версии патч нужно перенести."
-            exit 1
+          if [ -f "patches/by-commit/${full:0:7}.patch" ]; then
+            patch_file="../patches/by-commit/${full:0:7}.patch"
           fi
+          git -C horizon apply --check --whitespace=nowarn "$patch_file" \
+            || { echo "::error::Android patch does not apply to $full"; exit 1; }
           git -C horizon apply --whitespace=nowarn "$patch_file"
           grep -A1 '^name = "winit"$' horizon/Cargo.lock | grep -q 'version = "0.30.13"' \
-            || { echo "::error::В этой версии Horizon другая версия winit, патчи окна рассчитаны на 0.30.13"; exit 1; }
+            || { echo "::error::Unsupported winit version"; exit 1; }
+
           mkdir -p android/app/src/main/assets
           printf '%s\n%s\n' "$label" "$full" > android/app/src/main/assets/horizon_version.txt
-          echo "Horizon: $label ($full)"
-          # The window library drops gamepad sticks on Android: build a patched copy of it.
+          echo "label=$label" >> "$GITHUB_OUTPUT"
+          echo "commit=$full" >> "$GITHUB_OUTPUT"
+          echo "release_tag=android-${full:0:12}" >> "$GITHUB_OUTPUT"
+
           curl -sSfL https://static.crates.io/crates/winit/winit-0.30.13.crate -o winit.crate
           mkdir -p horizon/third_party/winit
           tar -xzf winit.crate -C horizon/third_party/winit --strip-components=1
           patch -d horizon/third_party/winit -p1 < patches/winit-gamepad.patch
-          # Backgrounded, the window library must stop driving the game and sleep, not spin.
           patch -d horizon/third_party/winit -p1 < patches/winit-lifecycle.patch
-          # Which fingers are down, so a lost "finger up" cannot leave a button pressed.
           patch -d horizon/third_party/winit -p1 < patches/winit-pointers.patch
+
       - uses: actions/setup-java@v4
-        with: { distribution: temurin, java-version: 17 }
-      - name: NDK
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Validate NDK version
+        shell: bash
         run: |
+          [[ "$NDK_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
+            echo "::error::NDK version must look like 26.3.11579264"; exit 1;
+          }
+
+      - name: Install Android SDK components
+        shell: bash
+        run: |
+          set -euo pipefail
           SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
-          yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$SDK" "ndk;$NDK_VERSION" "platforms;android-34" "build-tools;34.0.0" || true
-          ls "$SDK/ndk"
+          yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$SDK" \
+            "ndk;$NDK_VERSION" "platforms;android-34" "build-tools;34.0.0"
+          test -d "$SDK/ndk/$NDK_VERSION"
+
       - uses: dtolnay/rust-toolchain@stable
-        with: { targets: aarch64-linux-android, components: rust-src }
+        with:
+          targets: aarch64-linux-android
+          components: rust-src
+
       - uses: Swatinem/rust-cache@v2
-        with: { workspaces: horizon }
+        with:
+          workspaces: horizon
+
       - run: cargo install cargo-ndk --locked
-      - name: Build libhorizon_android.so
+
+      - name: Build Horizon Android native library
         working-directory: horizon
         env:
-          # Android has about 128 thread-local keys and Rust there takes one per variable
-          # ("out of TLS keys"). Native thread locals need std rebuilt with them too.
           RUSTC_BOOTSTRAP: "1"
         run: |
+          set -euo pipefail
           SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
           export ANDROID_NDK_HOME="$SDK/ndk/$NDK_VERSION"
           mkdir -p ../android/app/src/main/jniLibs
           TOOLS="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
           BUILTINS=$("$TOOLS/aarch64-linux-android28-clang" --print-libgcc-file-name)
           export RUSTFLAGS="-Zhas-thread-local=yes -Clink-arg=$BUILTINS"
-          cargo ndk -t arm64-v8a -o ../android/app/src/main/jniLibs build --release -p horizon-android --no-default-features -Zbuild-std=std,panic_abort,panic_unwind
-          # A missing helper would only show as a crash on the phone.
-          if "$TOOLS/llvm-readelf" --dyn-syms -W ../android/app/src/main/jniLibs/arm64-v8a/libhorizon_android.so | grep -E "UND +__emutls"; then
+          cargo ndk -t arm64-v8a -o ../android/app/src/main/jniLibs build \
+            --release -p horizon-android --no-default-features \
+            -Zbuild-std=std,panic_abort,panic_unwind
+          if "$TOOLS/llvm-readelf" --dyn-syms -W \
+              ../android/app/src/main/jniLibs/arm64-v8a/libhorizon_android.so \
+              | grep -E "UND +__emutls"; then
             echo "::error::unresolved thread-local helper"; exit 1
           fi
-      - name: Java 25 for Android (inside the APK)
+
+      - name: Bundle Java 25 runtime
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          set -euo pipefail
           gh release download jre25 -R MDTCopper/android-openjdk -D jre-dl
-          ls -l jre-dl && sha256sum jre-dl/*
           mkdir jre
           tar -xJf jre-dl/universal.tar.xz -C jre
           bin=$(ls jre-dl/bin-*arm64*.tar.xz jre-dl/bin-*aarch64*.tar.xz 2>/dev/null | head -1)
@@ -108,13 +152,74 @@ jobs:
           (cd jre && zip -qr ../android/app/src/main/assets/jre.zip .)
           SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
           "$SDK/ndk/$NDK_VERSION/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android28-clang" \
-            -O2 -Wall android/app/src/main/c/javarun.c -o android/app/src/main/jniLibs/arm64-v8a/libjavarun.so -ldl
+            -O2 -Wall android/app/src/main/c/javarun.c \
+            -o android/app/src/main/jniLibs/arm64-v8a/libjavarun.so -ldl
+
       - uses: gradle/actions/setup-gradle@v4
-        with: { gradle-version: "8.7" }
-      - name: APK
+        with:
+          gradle-version: "8.7"
+
+      - name: Build APK
         working-directory: android
         run: gradle --no-daemon assembleDebug
+
+      - name: Prepare and verify release assets
+        id: assets
+        env:
+          LABEL: ${{ steps.source.outputs.label }}
+          COMMIT: ${{ steps.source.outputs.commit }}
+        run: |
+          set -euo pipefail
+          mkdir -p release
+          apk="$(find android/app/build/outputs/apk/debug -maxdepth 1 -name '*.apk' -print -quit)"
+          test -n "$apk"
+          cp "$apk" "release/Horizon-${LABEL}.apk"
+          (cd release && sha256sum "Horizon-${LABEL}.apk" > SHA256SUMS)
+          python3 - <<'PY'
+          import json, os
+          manifest = {
+              "schema": 1,
+              "app": "TNLOM Horizon Android",
+              "horizon_label": os.environ["LABEL"],
+              "horizon_commit": os.environ["COMMIT"],
+              "apk": f'Horizon-{os.environ["LABEL"]}.apk',
+              "resources": None,
+              "build": {
+                  "repository": os.environ["GITHUB_REPOSITORY"],
+                  "run_id": os.environ["GITHUB_RUN_ID"],
+                  "run_number": int(os.environ["GITHUB_RUN_NUMBER"]),
+                  "ndk": os.environ["NDK_VERSION"]
+              },
+              "note": "Game resources are not generated or redistributed by this workflow."
+          }
+          with open("release/manifest.json", "w", encoding="utf-8") as f:
+              json.dump(manifest, f, ensure_ascii=False, indent=2)
+              f.write("\n")
+          PY
+          unzip -t "release/Horizon-${LABEL}.apk" >/dev/null
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          APKSIGNER="$SDK/build-tools/34.0.0/apksigner"
+          "$APKSIGNER" verify --verbose "release/Horizon-${LABEL}.apk"
+          unzip -l "release/Horizon-${LABEL}.apk" | grep -q 'lib/arm64-v8a/libhorizon_android.so'
+          unzip -l "release/Horizon-${LABEL}.apk" | grep -q 'assets/jre.zip'
+          (cd release && sha256sum -c SHA256SUMS)
+
       - uses: actions/upload-artifact@v4
         with:
-          name: horizon-debug-apk
-          path: android/app/build/outputs/apk/debug/*.apk
+          name: horizon-android-release-${{ github.run_number }}
+          path: release/*
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish GitHub Release
+        if: github.event_name == 'workflow_dispatch'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.source.outputs.release_tag }}
+          name: Horizon Android · ${{ steps.source.outputs.label }}
+          target_commitish: ${{ github.sha }}
+          generate_release_notes: true
+          files: |
+            release/*.apk
+            release/SHA256SUMS
+            release/manifest.json

@@ -1,0 +1,164 @@
+name: prepare-and-publish-all-resources
+
+on:
+  workflow_dispatch:
+    inputs:
+      versions:
+        description: "Minecraft versions (all = every release version present in the private game dataset)"
+        required: true
+        default: "all"
+        type: string
+      publish:
+        description: "Publish prepared ZIPs as GitHub Releases"
+        required: true
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: prepare-resources-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.versions.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: project
+      - name: Checkout private owner-provided Minecraft data
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ vars.VANILLA_DATA_REPO }}
+          token: ${{ secrets.VANILLA_DATA_TOKEN }}
+          path: private-game-data
+          persist-credentials: false
+      - id: versions
+        name: Resolve versions from the official Mojang manifest
+        env:
+          REQUESTED: ${{ inputs.versions }}
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os, urllib.request
+          url = "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json"
+          with urllib.request.urlopen(url, timeout=60) as response:
+              manifest = json.load(response)
+          entries = manifest.get("versions", [])
+          by_id = {item["id"]: item for item in entries}
+          requested = os.environ["REQUESTED"].strip()
+          if requested.lower() == "all":
+              versions = [item["id"] for item in entries
+                          if item.get("type") == "release"
+                          and os.path.isfile(f"private-game-data/versions/{item['id']}/{item['id']}.jar")]
+          else:
+              versions = [item.strip() for item in requested.split(",") if item.strip()]
+              unknown = sorted(set(versions) - set(by_id))
+              if unknown:
+                  raise SystemExit("Not in official Mojang manifest: " + ", ".join(unknown))
+              missing = [v for v in versions
+                         if not os.path.isfile(f"private-game-data/versions/{v}/{v}.jar")]
+              if missing:
+                  raise SystemExit("Private dataset is missing client JAR(s): " + ", ".join(missing))
+          if not versions:
+              raise SystemExit("No official release versions with client JARs were found in the private dataset")
+          print("Selected Minecraft versions: " + ", ".join(versions))
+          print("matrix=" + json.dumps({"version": versions}))
+          PY
+
+  prepare:
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: project
+      - name: Checkout private owner-provided Minecraft data
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ vars.VANILLA_DATA_REPO }}
+          token: ${{ secrets.VANILLA_DATA_TOKEN }}
+          path: private-game-data
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Verify private dataset layout
+        env:
+          VERSION: ${{ matrix.version }}
+        run: |
+          set -euo pipefail
+          test -f "private-game-data/versions/$VERSION/$VERSION.jar"
+          test -d private-game-data/assets/indexes
+          test -d private-game-data/assets/objects
+          test -f project/ci/prepare_resources.py
+      - name: Build pinned Horizon preparer and prepare resources
+        env:
+          VERSION: ${{ matrix.version }}
+          CARGO_TERM_COLOR: always
+          HORIZON_PREPARE_JOBS: "2"
+        run: |
+          set -euo pipefail
+          mkdir -p work
+          git clone --filter=blob:none https://github.com/horizon-rust/horizon work/horizon
+          git -C work/horizon checkout -f d9d51e873915f3897c870f2ef2ea2e9e025f2ce1
+          echo "Testing Minecraft $VERSION with pinned Horizon preparer $(git -C work/horizon rev-parse --short HEAD)"
+          python3 project/ci/prepare_resources.py \
+            --version "$VERSION" \
+            --minecraft-dir "$GITHUB_WORKSPACE/private-game-data" \
+            --horizon-dir "$GITHUB_WORKSPACE/work/horizon" \
+            --output-dir "$GITHUB_WORKSPACE/dist"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Horizon-resources-${{ matrix.version }}
+          path: |
+            dist/Horizon-${{ matrix.version }}.zip
+            dist/manifest-${{ matrix.version }}.json
+            dist/SHA256SUMS-${{ matrix.version }}
+          if-no-files-found: error
+          retention-days: 30
+
+  publish:
+    if: ${{ inputs.publish }}
+    needs: [plan, prepare]
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Horizon-resources-${{ matrix.version }}
+          path: dist
+      - name: Match launcher release layout
+        env:
+          VERSION: ${{ matrix.version }}
+        run: |
+          set -euo pipefail
+          mv "dist/manifest-${VERSION}.json" dist/manifest.json
+          mv "dist/SHA256SUMS-${VERSION}" dist/SHA256SUMS
+      - name: Publish version-specific resource release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: resources-${{ matrix.version }}
+          name: Horizon game resources · Minecraft ${{ matrix.version }}
+          target_commitish: ${{ github.sha }}
+          prerelease: false
+          make_latest: false
+          overwrite_files: true
+          files: |
+            dist/Horizon-${{ matrix.version }}.zip
+            dist/SHA256SUMS
+            dist/manifest.json
