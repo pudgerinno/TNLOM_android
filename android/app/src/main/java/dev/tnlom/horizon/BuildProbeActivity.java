@@ -24,6 +24,7 @@ import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import java.io.BufferedReader;
 import java.io.File;
@@ -691,15 +692,15 @@ public class BuildProbeActivity extends Activity {
     }
 
     private synchronized void log(String line) {
-        String message = timestamp() + " | " + line + "\\n";
+        String message = timestamp() + " | " + line + "\n";
         runOnUiThread(() -> {
             if (out == null) return;
             String current = out.getText().toString();
             if (current.length() + message.length() > MAX_LOG_CHARS) {
                 int trimTo = Math.max(0, current.length() - MAX_LOG_CHARS / 2);
-                int nextLine = current.indexOf('\\n', trimTo);
+                int nextLine = current.indexOf('\n', trimTo);
                 current = nextLine >= 0 ? current.substring(nextLine + 1) : current.substring(trimTo);
-                out.setText("[ранние строки скрыты в окне; полный журнал доступен через копирование]\\n"
+                out.setText("[ранние строки скрыты в окне; полный журнал доступен через копирование]\n"
                         + current + message);
             } else {
                 out.append(message);
@@ -711,7 +712,7 @@ public class BuildProbeActivity extends Activity {
         boolean append = logFile.isFile() && logFile.length() + bytes.length <= MAX_LOG_FILE;
         try (FileOutputStream f = new FileOutputStream(logFile, append)) {
             if (!append) f.write(("[старые строки удалены: лимит журнала "
-                    + (MAX_LOG_FILE / (1 << 20)) + " МБ]\\n").getBytes(StandardCharsets.UTF_8));
+                    + (MAX_LOG_FILE / (1 << 20)) + " МБ]\n").getBytes(StandardCharsets.UTF_8));
             f.write(bytes);
         } catch (IOException ignored) {
         }
