@@ -1311,7 +1311,7 @@ diff --git a/crates/horizon-client/src/game/interface/pad/mod.rs b/crates/horizo
 +    pub(super) touch_device: Option<winit::event::DeviceId>,
 +    pub(super) custom_down: std::collections::BTreeMap<String, u64>,
      /// Splitscreen: this player's pad, read by `PadRouter` for every game, instead of the pads.
-@@ -156,11 +160,31 @@
+@@ -156,12 +160,32 @@
  /// The movement keys a gameplay tick took from the stick.
  #[derive(Clone, Copy)]
  struct StickSample {
