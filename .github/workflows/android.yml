@@ -12,7 +12,7 @@ on:
         required: false
         default: "26.3.11579264"
   push:
-    branches: [main, "fix/**", "test/**"]
+    branches: [main, "fix/**", "test/**", "TNLOM_android"]
   pull_request:
     branches: [main]
 
