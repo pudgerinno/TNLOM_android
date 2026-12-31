@@ -135,6 +135,12 @@ public class BuildProbeActivity extends Activity {
         out.setTextSize(12);
         out.setTextColor(Color.parseColor("#d6dbe5"));
         out.setTextIsSelectable(true);
+        TextView logTitle = new TextView(this);
+        logTitle.setText("Журнал выполнения");
+        logTitle.setTextColor(Color.WHITE);
+        logTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        logTitle.setPadding(0, pad / 2, 0, 0);
+        root.addView(logTitle);
         LinearLayout logActions = new LinearLayout(this);
         logActions.setOrientation(LinearLayout.HORIZONTAL);
         Button copyLog = new Button(this);
@@ -666,10 +672,16 @@ public class BuildProbeActivity extends Activity {
                         Toast.makeText(this, "Буфер обмена недоступен", Toast.LENGTH_LONG).show();
                         return;
                     }
-                    clipboard.setPrimaryClip(ClipData.newPlainText("TNLOM Horizon — полный лог", fullLog));
-                    Toast.makeText(this,
-                            "Скопирован весь лог (" + bytes.length / 1024 + " КБ)",
-                            Toast.LENGTH_LONG).show();
+                    try {
+                        clipboard.setPrimaryClip(ClipData.newPlainText("TNLOM Horizon — полный лог", fullLog));
+                        Toast.makeText(this,
+                                "Скопирован весь лог (" + bytes.length / 1024 + " КБ)",
+                                Toast.LENGTH_LONG).show();
+                    } catch (RuntimeException clipboardError) {
+                        Toast.makeText(this,
+                                "Лог слишком большой для буфера обмена. Используй «Сохранить TXT».",
+                                Toast.LENGTH_LONG).show();
+                    }
                 });
             } catch (Exception e) {
                 runOnUiThread(() -> Toast.makeText(
