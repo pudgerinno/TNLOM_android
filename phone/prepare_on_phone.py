@@ -20,7 +20,7 @@ import time
 import urllib.error
 import urllib.request
 import zipfile
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -327,28 +327,40 @@ def download_official_game(entry, mc_dir):
     done = 0
     done_bytes = 0
     network_bytes = 0
+    last_report_network_bytes = 0
     started = time.monotonic()
     last_report = started
     progress_lock = threading.Lock()
 
     def report_network_bytes(amount):
-        nonlocal network_bytes, last_report
+        nonlocal network_bytes
         with progress_lock:
             network_bytes += amount
+
+    def emit_progress(force=False):
+        nonlocal last_report, last_report_network_bytes
+        with progress_lock:
             now = time.monotonic()
-            if now - last_report >= 2.0:
-                elapsed = max(now - started, 0.001)
-                speed = network_bytes / elapsed
-                remaining = max(total - done_bytes, 0) / speed if speed > 0 else 0
-                eta = int(remaining)
-                print(
-                    f"Загрузка Mojang: {done}/{len(needed)} файлов проверено; "
-                    f"{done_bytes / (1 << 20):.0f}/{total / (1 << 20):.0f} МБ подтверждено; "
-                    f"скорость {speed / (1 << 20):.1f} МБ/с; "
-                    f"остаток ~{eta // 60}м {eta % 60}с",
-                    flush=True,
-                )
-                last_report = now
+            if not force and now - last_report < 2.0:
+                return
+            elapsed = max(now - started, 0.001)
+            interval = max(now - last_report, 0.001)
+            interval_bytes = network_bytes - last_report_network_bytes
+            average_speed = network_bytes / elapsed
+            current_speed = interval_bytes / interval
+            remaining = max(total - done_bytes, 0) / average_speed if average_speed > 0 else 0
+            eta = int(remaining)
+            phase = "идёт передача" if interval_bytes else "ожидание ответа CDN"
+            print(
+                f"Assets: {done}/{len(needed)}; "
+                f"{done_bytes / (1 << 20):.0f}/{total / (1 << 20):.0f} МБ проверено; "
+                f"скорость сейчас {current_speed / (1 << 20):.1f} МБ/с "
+                f"(средняя {average_speed / (1 << 20):.1f}); "
+                f"осталось ~{eta // 60}м {eta % 60}с; {phase}",
+                flush=True,
+            )
+            last_report = now
+            last_report_network_bytes = network_bytes
 
     downloader = AssetDownloader(on_bytes=report_network_bytes)
 
@@ -366,25 +378,20 @@ def download_official_game(entry, mc_dir):
         flush=True,
     )
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        futures = [pool.submit(get_object, item) for item in needed]
-        for future in as_completed(futures):
-            completed_bytes = future.result()
-            with progress_lock:
-                done += 1
-                done_bytes += completed_bytes
-                now = time.monotonic()
-                if done % 25 == 0 or done == len(needed):
-                    elapsed = max(now - started, 0.001)
-                    speed = network_bytes / elapsed
-                    remaining = max(total - done_bytes, 0) / speed if speed > 0 else 0
-                    eta = int(remaining)
-                    print(
-                        f"Assets: {done}/{len(needed)}; "
-                        f"{done_bytes / (1 << 20):.0f}/{total / (1 << 20):.0f} МБ проверено; "
-                        f"{speed / (1 << 20):.1f} МБ/с; осталось ~{eta // 60}м {eta % 60}с",
-                        flush=True,
-                    )
-                    last_report = now
+        pending = {pool.submit(get_object, item) for item in needed}
+        while pending:
+            completed, pending = wait(
+                pending, timeout=2.0, return_when=FIRST_COMPLETED
+            )
+            for future in completed:
+                completed_bytes = future.result()
+                with progress_lock:
+                    done += 1
+                    done_bytes += completed_bytes
+                    checkpoint = done % 25 == 0 or done == len(needed)
+                emit_progress(force=checkpoint)
+            if not completed:
+                emit_progress(force=True)
 
     print(f"Официальные игровые данные Minecraft {version} готовы: {mc_dir}")
 
