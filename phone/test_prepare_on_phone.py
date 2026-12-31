@@ -1,0 +1,81 @@
+import hashlib
+import io
+import tempfile
+import threading
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from unittest.mock import patch
+
+import prepare_on_phone
+
+
+class FakeResponse(io.BytesIO):
+    def __init__(self, payload):
+        super().__init__(payload)
+        self.headers = {"Content-Length": str(len(payload))}
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        self.close()
+
+
+class FetchConcurrencyTests(unittest.TestCase):
+    def test_parallel_downloads_to_same_target_use_isolated_temp_files(self):
+        payload = b"same asset requested by several activities" * 2048
+        digest = hashlib.sha1(payload).hexdigest()
+        barrier = threading.Barrier(4)
+
+        def fake_urlopen(url, timeout=120):
+            barrier.wait(timeout=5)
+            return FakeResponse(payload)
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            target = Path(temp_dir) / "asset.bin"
+            with patch.object(prepare_on_phone.urllib.request, "urlopen", side_effect=fake_urlopen):
+                with ThreadPoolExecutor(max_workers=4) as pool:
+                    futures = [
+                        pool.submit(
+                            prepare_on_phone.fetch,
+                            "https://example.invalid/asset",
+                            target,
+                            digest,
+                            len(payload),
+                        )
+                        for _ in range(4)
+                    ]
+                    for future in futures:
+                        future.result(timeout=10)
+
+            self.assertEqual(target.read_bytes(), payload)
+            self.assertEqual(hashlib.sha1(target.read_bytes()).hexdigest(), digest)
+            self.assertEqual(list(Path(temp_dir).glob(".*.part")), [])
+
+    def test_transient_connection_error_is_retried(self):
+        payload = b"retry worked"
+        digest = hashlib.sha1(payload).hexdigest()
+        calls = 0
+
+        def flaky_urlopen(url, timeout=120):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise prepare_on_phone.urllib.error.URLError("temporary disconnect")
+            return FakeResponse(payload)
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            target = Path(temp_dir) / "asset.bin"
+            with patch.object(prepare_on_phone.urllib.request, "urlopen", side_effect=flaky_urlopen), \
+                 patch.object(prepare_on_phone.time, "sleep", return_value=None):
+                prepare_on_phone.fetch(
+                    "https://example.invalid/asset", target, digest, len(payload)
+                )
+
+            self.assertEqual(calls, 2)
+            self.assertEqual(target.read_bytes(), payload)
+
+
+if __name__ == "__main__":
+    unittest.main()
