@@ -90,7 +90,10 @@ jobs:
             exit 1
           fi
           git -C horizon diff --check
-          if ! grep -A1 '^name = "winit"
+          if ! grep -A1 '^name = "winit"$' horizon/Cargo.lock | grep -q 'version = "0.30.13"'; then
+            echo "::error::Unsupported winit version"
+            exit 1
+          fi
 
           mkdir -p android/app/src/main/assets
           schema="$(sed -nE 's/^pub const SCHEMA: i64 = ([0-9]+);$/\1/p' horizon/crates/horizon-prepare/src/lib.rs | head -1)"
