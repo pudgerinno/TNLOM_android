@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       horizon_version:
-        description: "Тег релиза из pudgerinno/TNLOM-horizon-mirror (пусто = последний релиз)"
+        description: "Тег из TNLOM-horizon-mirror или commit Horizon (пусто = общая закреплённая версия из horizon-ref.txt)"
         required: false
         default: ""
         type: string
@@ -29,6 +29,25 @@ jobs:
       - uses: actions/checkout@v4
         with:
           path: project
+      - name: Validate private Minecraft dataset configuration
+        env:
+          VANILLA_DATA_REPO: ${{ vars.VANILLA_DATA_REPO }}
+          VANILLA_DATA_TOKEN: ${{ secrets.VANILLA_DATA_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "$VANILLA_DATA_REPO" ]]; then
+            echo "::error::Не задана Repository variable VANILLA_DATA_REPO (OWNER/PRIVATE_REPO)."
+            exit 1
+          fi
+          if [[ ! "$VANILLA_DATA_REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
+            echo "::error::VANILLA_DATA_REPO должен иметь формат OWNER/PRIVATE_REPO."
+            exit 1
+          fi
+          if [[ -z "$VANILLA_DATA_TOKEN" ]]; then
+            echo "::error::Не задан secret VANILLA_DATA_TOKEN. Нужен fine-grained PAT с Contents: Read-only к приватному репозиторию игровых данных."
+            exit 1
+          fi
       - name: Checkout private owner-provided Minecraft data
         uses: actions/checkout@v4
         with:
@@ -40,7 +59,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Resolve selected Horizon release from the mirror
+      - name: Resolve selected Horizon ref (shared pin by default)
         id: horizon
         env:
           INPUT_VERSION: ${{ inputs.horizon_version }}
@@ -48,26 +67,29 @@ jobs:
         run: |
           set -euo pipefail
           repo="https://github.com/pudgerinno/TNLOM-horizon-mirror"
-          tag="$(printf '%s' "$INPUT_VERSION" | tr -d '[:space:]')"
-          if [ -z "$tag" ]; then
-            tag="$(python3 - <<'PY'
-          import json, urllib.request
-          url = "https://api.github.com/repos/pudgerinno/TNLOM-horizon-mirror/releases?per_page=40"
-          req = urllib.request.Request(url, headers={"Accept": "application/vnd.github+json", "User-Agent": "TNLOM-Android"})
-          with urllib.request.urlopen(req, timeout=30) as r:
-              releases = json.load(r)
-          if not releases:
-              raise SystemExit("В TNLOM-horizon-mirror пока нет опубликованных Releases")
-          print(releases[0].get("tag_name", ""))
-          PY
-            )"
+          value="$(printf '%s' "$INPUT_VERSION" | tr -d '[:space:]')"
+          label="pinned"
+          if [ -z "$value" ]; then
+            [ -f project/horizon-ref.txt ] || { echo "::error::В репозитории отсутствует horizon-ref.txt"; exit 1; }
+            commit="$(tr -d '[:space:]' < project/horizon-ref.txt)"
+          elif [[ "$value" =~ ^[0-9a-fA-F]{7,40}$ ]]; then
+            commit="$value"
+            label="$value"
+          elif [[ "$value" =~ ^[A-Za-z0-9._+-]+$ ]]; then
+            git ls-remote --exit-code --tags "$repo" "refs/tags/$value" >/dev/null \
+              || { echo "::error::Тег $value отсутствует в TNLOM-horizon-mirror"; exit 1; }
+            base="${value%-mirror.*}"
+            commit="${base##*-}"
+            [[ "$commit" =~ ^[0-9a-fA-F]{7,40}$ ]] \
+              || { echo "::error::В теге $value не найден hash коммита"; exit 1; }
+            label="$value"
+          else
+            echo "::error::Укажи тег зеркала или commit hash Horizon"
+            exit 1
           fi
-          [[ "$tag" =~ ^[A-Za-z0-9._+-]+$ ]] || { echo "::error::Не удалось определить тег Horizon"; exit 1; }
-          git ls-remote --exit-code --tags "$repo" "refs/tags/$tag" >/dev/null || { echo "::error::Тег $tag отсутствует в зеркале"; exit 1; }
-          base="${tag%-mirror.*}"
-          commit="${base##*-}"
-          [[ "$commit" =~ ^[0-9a-fA-F]{7,40}$ ]] || { echo "::error::В теге $tag не найден hash коммита"; exit 1; }
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          [[ "$commit" =~ ^[0-9a-fA-F]{7,40}$ ]] \
+            || { echo "::error::Некорректный Horizon commit: $commit"; exit 1; }
+          echo "tag=$label" >> "$GITHUB_OUTPUT"
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
       - name: Checkout exact Horizon source commit
         id: horizon-source

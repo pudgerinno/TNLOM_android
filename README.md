@@ -8,7 +8,7 @@ Android-лаунчер для неофициальной сборки Horizon (R
 - В приложении есть отдельный выбор только версии Horizon: список релизов загружается из TNLOM-horizon-mirror, выбранный тег сохраняется, копируется в буфер и используется при запуске workflow сборки APK. Версия Minecraft этим экраном не меняется.
 - На устройстве есть только экспериментальный Rust toolchain probe: он скачивает Termux toolchain, запускает `rustc`, компилирует тестовую `cdylib` и загружает её. Это **не** сборка Horizon и пока **не** полноценная сборка модов.
 - `phone/prepare_on_phone.py` принимает только выбор Horizon (`--horizon-ref`). Minecraft release-версии автоматически проверяются от новых к старым по локальным JAR с SHA-1 из Mojang manifest; первая реально подготовленная версия становится выбранной. `--zip` создаёт `Horizon-<полный-commit-Horizon>.zip`.
-- Workflow `prepare-resources.yml` принимает тег Horizon из `pudgerinno/TNLOM-horizon-mirror`, автоматически проверяет доступные Minecraft-версии и публикует совместимый архив в `resources-horizon-<commit>`.
+- Общая закреплённая версия Horizon хранится в корневом `horizon-ref.txt`: APK build и подготовка ресурсов используют один и тот же commit по умолчанию. Workflow ресурсов также принимает явный тег зеркала или commit, автоматически проверяет доступные Minecraft-версии и публикует архив в `resources-horizon-<commit>`.
 - Android Launcher показывает кнопку «Скачать ресурсы»: он скачивает manifest и ZIP, сверяет размер и SHA-256, безопасно распаковывает архив во временную папку и только затем заменяет установленные ресурсы.
 - Совместимость Android-патча с выбранным commit Horizon проверяется отдельно при сборке APK. Это не ограничивает список версий Minecraft: ресурсы для каждой Minecraft-версии готовятся и проверяются собственным workflow.
 
@@ -33,13 +33,14 @@ Workflow намеренно не пытается автоматически «�
 
 1. Создай приватный GitHub-репозиторий с собственной копией игровых файлов. В корне должны быть `versions/<version>/<version>.jar` и `assets/indexes/`, `assets/objects/`.
 2. В TNLOM Android добавь Repository variable `VANILLA_DATA_REPO` со значением `OWNER/PRIVATE_REPO`.
-3. Добавь Repository secret `VANILLA_DATA_TOKEN` — fine-grained PAT с read-only доступом к этому приватному репозиторию.
-4. Не добавляй игровые файлы в публичный репозиторий TNLOM Android.
+3. Добавь Repository secret `VANILLA_DATA_TOKEN` — fine-grained PAT с разрешением **Contents: Read-only** только для этого приватного репозитория.
+4. Убедись, что GitHub Actions разрешено читать secrets и variables для этого workflow.
+5. Не добавляй игровые файлы в публичный репозиторий TNLOM Android.
 
 ### Запуск
 
 1. Открой **Actions → prepare-and-publish-horizon-resources → Run workflow**.
-2. Выбери `horizon_version` (тег релиза Horizon); пустое значение использует последний релиз зеркала. Minecraft-версию выбирать не нужно.
+2. Оставь `horizon_version` пустым, чтобы использовать тот же commit из `horizon-ref.txt`, что и в APK. Для отдельной версии укажи тег зеркала или commit Horizon. Minecraft-версию выбирать не нужно.
 3. Оставь `publish=true`, чтобы опубликовать результат.
 4. Workflow проверит Minecraft release-версии из приватного набора от новых к старым и остановится на первой, которую успешно обработает `horizon-prepare`.
 5. Установи APK, собранный для того же commit Horizon, и нажми в лаунчере **«Скачать ресурсы»**.
