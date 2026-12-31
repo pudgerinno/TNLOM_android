@@ -109,7 +109,7 @@ jobs:
           test -x usr/bin/git
           test -d usr/libexec/git-core
           test -e usr/lib/libtermux-exec.so
-          test -e usr/lib/libtermux-exec-linker-ld-preload.so
+          test -s usr/lib/libtermux-exec-linker-ld-preload.so
           test -x usr/lib/jvm/java-25-openjdk/bin/java
           test -x usr/lib/jvm/java-25-openjdk/bin/javac
           test -s usr/lib/jvm/java-25-openjdk/lib/modules
@@ -119,9 +119,10 @@ jobs:
           readelf -h usr/bin/rustc | grep -q 'Machine:.*AArch64'
           readelf -h usr/bin/cargo | grep -q 'Machine:.*AArch64'
           readelf -h usr/bin/python3 | grep -q 'Machine:.*AArch64'
+          readelf -h usr/lib/libtermux-exec-linker-ld-preload.so | grep -q 'Machine:.*AArch64'
           readelf -h usr/lib/jvm/java-25-openjdk/bin/java | grep -q 'Machine:.*AArch64'
           echo "== packaged Python, Git and Java 25"
-          ls -l usr/bin/python3 usr/bin/git usr/lib/libtermux-exec.so
+          ls -l usr/bin/python3 usr/bin/git usr/lib/libtermux-exec.so usr/lib/libtermux-exec-linker-ld-preload.so
           ls -l usr/lib/jvm/java-25-openjdk/bin/java usr/lib/jvm/java-25-openjdk/bin/javac
           du -sh usr
           tar czf /tmp/toolchain-aarch64.tar.gz usr
