@@ -139,9 +139,11 @@ public class BuildProbeActivity extends Activity {
         logActions.setOrientation(LinearLayout.HORIZONTAL);
         Button copyLog = new Button(this);
         copyLog.setText("Копировать весь лог");
+        copyLog.setTextSize(12f);
         copyLog.setOnClickListener(v -> copyFullLog());
         Button saveLog = new Button(this);
         saveLog.setText("Сохранить TXT");
+        saveLog.setTextSize(12f);
         saveLog.setOnClickListener(v -> saveFullLog());
         logActions.addView(copyLog, new LinearLayout.LayoutParams(0, -2, 1f));
         logActions.addView(saveLog, new LinearLayout.LayoutParams(0, -2, 1f));
