@@ -235,8 +235,8 @@ def download_horizon_source(commit_ref):
                 raise RuntimeError("Архив Horizon имеет неожиданную структуру.")
             archive.extractall(extract_root, members=members, filter="data")
         extracted = extract_root / next(iter(roots))
-        if not (extracted / "crates/horizon-prepare/src/lib.rs").is_file() \\
-                or not (extracted / "research-lock.json").is_file():
+        if (not (extracted / "crates/horizon-prepare/src/lib.rs").is_file()
+                or not (extracted / "research-lock.json").is_file()):
             raise RuntimeError("В архиве отсутствуют обязательные файлы Horizon.")
         shutil.rmtree(SRC, ignore_errors=True)
         extracted.rename(SRC)
