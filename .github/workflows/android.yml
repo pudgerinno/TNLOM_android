@@ -34,8 +34,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Validate on-device resource preparer
-        run: python3 -m py_compile phone/prepare_on_phone.py
+      - name: Validate and test on-device resource preparer
+        run: |
+          python3 -m py_compile phone/prepare_on_phone.py
+          python3 -m unittest discover -s phone -p 'test_*.py' -v
 
       - name: Resolve Horizon source and apply Android patches
         id: source

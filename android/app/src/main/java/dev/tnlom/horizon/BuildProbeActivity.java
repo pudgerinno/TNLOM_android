@@ -40,6 +40,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * On-device Rust/Cargo builder MVP. It checks the bundled Termux toolchain, builds a selected
@@ -57,6 +58,7 @@ public class BuildProbeActivity extends Activity {
     private Uri projectTree;
     private File lastArtifact;
     private boolean working;
+    private static final AtomicBoolean RESOURCE_PREPARATION_RUNNING = new AtomicBoolean(false);
     private static final int PICK_PROJECT = 4107;
     private static final int EXPORT_ARTIFACT = 4108;
     private static final int MAX_PROJECT_FILES = 10000;
@@ -177,10 +179,10 @@ public class BuildProbeActivity extends Activity {
     private void confirmPrepareResources() {
         new android.app.AlertDialog.Builder(this)
                 .setTitle("Подготовить ресурсы Horizon")
-                .setMessage("Сборка выполняется на устройстве. При отсутствии готовых файлов Minecraft "
-                        + "будут загружены официальные данные Mojang. Операция может скачать сотни мегабайт, "
-                        + "собрать Rust-подготовщик и занять несколько гигабайт. Ничего не публикуется в GitHub. "
-                        + "Оставь приложение открытым до завершения.")
+                .setMessage("Подготовка выполняется на устройстве с помощью встроенного ARM64-подготовщика. "
+                        + "При отсутствии готовых файлов Minecraft будут загружены официальные данные Mojang. "
+                        + "Операция может скачать сотни мегабайт и занять несколько гигабайт. "
+                        + "Ничего не публикуется в GitHub. Оставь приложение открытым до завершения.")
                 .setNegativeButton("Отмена", null)
                 .setPositiveButton("Продолжить", (dialog, which) -> startResourcePreparation())
                 .show();
@@ -209,6 +211,10 @@ public class BuildProbeActivity extends Activity {
             requestPermissions(new String[] {Manifest.permission.WRITE_EXTERNAL_STORAGE}, 4109);
             return;
         }
+        if (!RESOURCE_PREPARATION_RUNNING.compareAndSet(false, true)) {
+            log("Подготовка ресурсов уже выполняется в другом окне приложения. Дождись её завершения.");
+            return;
+        }
         working = true;
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         run.setEnabled(false);
@@ -225,6 +231,7 @@ public class BuildProbeActivity extends Activity {
                         "Подготовка ресурсов не удалась. Открой журнал Rust/Cargo.",
                         android.widget.Toast.LENGTH_LONG).show());
             } finally {
+                RESOURCE_PREPARATION_RUNNING.set(false);
                 runOnUiThread(() -> {
                     working = false;
                     getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -284,6 +291,7 @@ public class BuildProbeActivity extends Activity {
         File preload = termuxExecPreload(usr);
         Map<String, String> environment = env(files, usr, preload);
         environment.put("TNLOM_IN_APP", "1");
+        environment.put("PYTHONUNBUFFERED", "1");
         environment.put("TNLOM_HORIZON_PREPARE", preparer.getAbsolutePath());
         environment.put("PYTHONHOME", usr.getAbsolutePath());
         environment.put("PYTHONNOUSERSITE", "1");
