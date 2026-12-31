@@ -260,6 +260,11 @@ public class BuildProbeActivity extends Activity {
         environment.put("JAVA_HOME", javaHome.getAbsolutePath());
         environment.put("PATH", new File(usr, "bin").getAbsolutePath() + ":"
                 + new File(javaHome, "bin").getAbsolutePath() + ":/system/bin");
+        environment.put("GIT_EXEC_PATH", new File(usr, "libexec/git-core").getAbsolutePath());
+        environment.put("LD_LIBRARY_PATH", new File(usr, "lib").getAbsolutePath() + ":"
+                + new File(javaHome, "lib").getAbsolutePath() + ":"
+                + new File(javaHome, "lib/jli").getAbsolutePath() + ":"
+                + new File(javaHome, "lib/server").getAbsolutePath());
         environment.put("CARGO_HOME", cargoHome.getAbsolutePath());
         environment.put("CARGO_TARGET_DIR", cargoTarget.getAbsolutePath());
         environment.put("CARGO_BUILD_JOBS", "1");
