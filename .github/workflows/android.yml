@@ -12,7 +12,7 @@ on:
         required: false
         default: "26.3.11579264"
   push:
-    branches: [main]
+    branches: [main, "fix/**", "test/**"]
   pull_request:
     branches: [main]
 
