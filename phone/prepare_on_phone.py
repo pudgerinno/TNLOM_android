@@ -14,6 +14,7 @@ import ssl
 import subprocess
 import tarfile
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -46,24 +47,42 @@ def sha1(path):
 
 
 def fetch(url, path, digest, expected_size=None, max_bytes=3 << 30):
+    """Download, stream-hash and atomically install one file using a unique temp file.
+
+    Unique temporary paths are essential: more than one app activity/process can request
+    the same asset at once. A shared '<target>.part' file lets one request delete another's
+    in-progress download.
+    """
     path = Path(path)
     if not isinstance(url, str) or urlparse(url).scheme != "https":
         raise RuntimeError("Разрешены только HTTPS-загрузки официальных файлов.")
-    if not isinstance(digest, str) or len(digest) != 40 or any(c not in "0123456789abcdef" for c in digest.lower()):
+    if not isinstance(digest, str) or len(digest) != 40 or any(
+            c not in "0123456789abcdef" for c in digest.lower()):
         raise RuntimeError("Некорректная SHA-1 контрольная сумма в метаданных.")
+    digest = digest.lower()
     if expected_size is not None and (int(expected_size) < 0 or int(expected_size) > max_bytes):
         raise RuntimeError(f"Некорректный или слишком большой размер файла: {expected_size}")
-    if path.is_file() and sha1(path) == digest and (
-            expected_size is None or path.stat().st_size == int(expected_size)):
-        return
+    expected_size = None if expected_size is None else int(expected_size)
+    if path.is_file() and (expected_size is None or path.stat().st_size == expected_size):
+        try:
+            if sha1(path) == digest:
+                return
+        except OSError:
+            # Another verified download may atomically replace the file; just fetch again.
+            pass
+
     path.parent.mkdir(parents=True, exist_ok=True)
-    part = path.with_name(path.name + ".part")
     max_attempts = 5
     for attempt in range(1, max_attempts + 1):
-        part.unlink(missing_ok=True)
+        fd, temp_name = tempfile.mkstemp(
+            prefix=f".{path.name}.", suffix=".part", dir=str(path.parent)
+        )
+        part = Path(temp_name)
         got = 0
+        hasher = hashlib.sha1()
         try:
-            with urllib.request.urlopen(url, timeout=120) as response, part.open("wb") as output:
+            # Hash while writing: no second open of a shared '.part' path after download.
+            with os.fdopen(fd, "wb") as output, urllib.request.urlopen(url, timeout=120) as response:
                 length = response.headers.get("Content-Length")
                 if length and int(length) > max_bytes:
                     raise RuntimeError(f"Сервер объявил слишком большой файл: {length} байт")
@@ -72,14 +91,18 @@ def fetch(url, path, digest, expected_size=None, max_bytes=3 << 30):
                     if not block:
                         break
                     got += len(block)
-                    if got > max_bytes or (expected_size is not None and got > int(expected_size)):
+                    if got > max_bytes or (expected_size is not None and got > expected_size):
                         raise RuntimeError("Загрузка превысила ожидаемый размер.")
                     output.write(block)
-            if expected_size is not None and got != int(expected_size):
+                    hasher.update(block)
+            if expected_size is not None and got != expected_size:
                 raise RuntimeError(f"Размер файла {got} не совпал с ожидаемым {expected_size}.")
-            if sha1(part) != digest:
-                raise RuntimeError(f"Не сошлась контрольная сумма: {url}")
-            part.replace(path)
+            actual_digest = hasher.hexdigest()
+            if actual_digest != digest:
+                raise RuntimeError(
+                    f"SHA-1 загруженного файла не совпал: ожидался {digest}, получен {actual_digest}"
+                )
+            os.replace(part, path)
             return
         except Exception as error:
             part.unlink(missing_ok=True)
@@ -99,7 +122,6 @@ def fetch(url, path, digest, expected_size=None, max_bytes=3 << 30):
                 flush=True,
             )
             time.sleep(delay)
-
 
 def minecraft_dirs(supplied_path=None):
     if supplied_path:
@@ -179,6 +201,8 @@ def download_official_game(entry, mc_dir):
 
     print(f"Загружаю официальные игровые assets Mojang: {len(needed)} файлов, около {total // (1 << 20)} МБ")
     done = 0
+    done_bytes = 0
+    started = time.monotonic()
     progress_lock = threading.Lock()
 
     def get_object(item):
@@ -186,6 +210,7 @@ def download_official_game(entry, mc_dir):
         fetch(f"https://resources.download.minecraft.net/{digest[:2]}/{digest}", target, digest, size)
         if target.stat().st_size != size:
             raise RuntimeError(f"Размер asset {digest} не совпал с Mojang manifest")
+        return size
 
     # Four connections are faster on typical mobile networks; each request retries
     # transient TLS/connection failures, so one short outage does not abort preparation.
@@ -193,11 +218,21 @@ def download_official_game(entry, mc_dir):
     with ThreadPoolExecutor(max_workers=workers) as pool:
         futures = [pool.submit(get_object, item) for item in needed]
         for future in as_completed(futures):
-            future.result()
+            completed_bytes = future.result()
             with progress_lock:
                 done += 1
-                if done % 100 == 0 or done == len(needed):
-                    print(f"Assets: {done}/{len(needed)}")
+                done_bytes += completed_bytes
+                if done % 50 == 0 or done == len(needed):
+                    elapsed = max(time.monotonic() - started, 0.001)
+                    speed = done_bytes / elapsed
+                    remaining = (total - done_bytes) / speed if speed > 0 else 0
+                    eta = int(remaining)
+                    print(
+                        f"Assets: {done}/{len(needed)}; "
+                        f"{done_bytes / (1 << 20):.0f}/{total / (1 << 20):.0f} МБ; "
+                        f"{speed / (1 << 20):.1f} МБ/с; осталось ~{eta // 60}м {eta % 60}с",
+                        flush=True,
+                    )
 
     print(f"Официальные игровые данные Minecraft {version} готовы: {mc_dir}")
 
