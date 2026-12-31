@@ -359,7 +359,10 @@ public class LauncherActivity extends Activity {
         nativeTag.setLetterSpacing(0.12f);
         nativeTag.setPadding(dp(9), dp(5), dp(9), dp(5));
         nativeTag.setBackground(shape(0x26FFFFFF, 0x55FFFFFF, 20));
-        add(words, nativeTag, LinearLayout.LayoutParams.WRAP_CONTENT, 9);
+        LinearLayout.LayoutParams tagParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        tagParams.topMargin = dp(9);
+        words.addView(nativeTag, tagParams);
         hero.addView(words, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
         add(content, hero, LinearLayout.LayoutParams.WRAP_CONTENT, 0);
 
