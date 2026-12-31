@@ -22,7 +22,6 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  HORIZON_REF: d9d51e873915f3897c870f2ef2ea2e9e025f2ce1
   NDK_VERSION: ${{ inputs.ndk_version || '26.3.11579264' }}
 
 jobs:
@@ -40,7 +39,14 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          label="pinned"; ref="$HORIZON_REF"
+          pin_file="horizon-ref.txt"
+          [ -f "$pin_file" ] || { echo "::error::В репозитории отсутствует $pin_file"; exit 1; }
+          ref="$(tr -d '[:space:]' < "$pin_file")"
+          [[ "$ref" =~ ^[0-9a-fA-F]{7,40}$ ]] || {
+            echo "::error::$pin_file должен содержать полный или короткий commit Horizon"
+            exit 1
+          }
+          label="pinned"
           v="$(printf '%s' "$INPUT_VERSION" | tr -d '[:space:]')"
           if [ -n "$v" ]; then
             if [[ "$v" =~ ^[0-9a-fA-F]{7,40}$ ]]; then

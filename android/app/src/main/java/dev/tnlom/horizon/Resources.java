@@ -109,7 +109,15 @@ final class Resources {
         c.setReadTimeout(20000);
         c.setRequestProperty("User-Agent", "TNLOM-Android");
         try {
-            if (c.getResponseCode() != 200) throw new IOException("manifest недоступен: HTTP " + c.getResponseCode());
+            int code = c.getResponseCode();
+            if (code != 200) {
+                if (code == HttpURLConnection.HTTP_NOT_FOUND) {
+                    throw new IOException("Ресурсы для этого commit Horizon ещё не опубликованы (manifest: HTTP 404). "
+                            + "Запусти Actions → prepare-and-publish-horizon-resources с тем же commit, "
+                            + "что использован при сборке APK.");
+                }
+                throw new IOException("manifest недоступен: HTTP " + code);
+            }
             try (InputStream in = c.getInputStream(); java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream()) {
                 byte[] buffer = new byte[8192];
                 for (int n; (n = in.read(buffer)) != -1; ) {
