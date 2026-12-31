@@ -262,6 +262,20 @@ public class BuildProbeActivity extends Activity {
             throw new IOException("В этой версии APK нет локального подготовщика ресурсов. Пересобери APK из актуального main.", e);
         }
 
+        // The resource preparer is cross-compiled in CI for this device's ARM64 ABI.
+        // Keep a private copy because Android APK assets cannot be executed in place.
+        File preparer = new File(files, "horizon-prepare");
+        try (InputStream in = getAssets().open("horizon-prepare");
+             FileOutputStream outFile = new FileOutputStream(preparer)) {
+            byte[] buffer = new byte[1 << 16];
+            for (int n; (n = in.read(buffer)) != -1; ) outFile.write(buffer, 0, n);
+        } catch (IOException e) {
+            throw new IOException("В APK отсутствует заранее собранный ARM64 horizon-prepare. Обнови приложение.", e);
+        }
+        if (!preparer.setExecutable(true, true) || !preparer.canRead()) {
+            throw new IOException("Не удалось подготовить ARM64 horizon-prepare для запуска.");
+        }
+
         File home = new File(files, "home");
         File tmp = new File(files, "tmp");
         File cargoHome = new File(files, "cargo-home");
@@ -270,6 +284,7 @@ public class BuildProbeActivity extends Activity {
         File preload = termuxExecPreload(usr);
         Map<String, String> environment = env(files, usr, preload);
         environment.put("TNLOM_IN_APP", "1");
+        environment.put("TNLOM_HORIZON_PREPARE", preparer.getAbsolutePath());
         environment.put("PYTHONHOME", usr.getAbsolutePath());
         environment.put("PYTHONNOUSERSITE", "1");
         File caBundle = new File(usr, "etc/tls/cert.pem");
