@@ -431,6 +431,8 @@ def main():
                 for file in sorted(target.rglob("*")):
                     if file.is_file() and file.name != ".horizon-prepare.lock":
                         z.write(file, (Path(version_id) / file.relative_to(target)).as_posix())
+                z.writestr((Path(version_id) / "tnlom-horizon-commit.txt").as_posix(),
+                           actual_commit + "\\n")
             print(f"Архив готов: {archive} ({archive.stat().st_size} байт)")
         print("Готово. Открой Horizon и нажми «Играть».")
     finally:

@@ -1994,6 +1994,21 @@ public class LauncherActivity extends Activity {
             if (!commit.matches("[0-9a-fA-F]{40}")) {
                 throw new IOException("не удалось определить commit Horizon текущего APK");
             }
+            File embeddedCommit = new File(fresh, "tnlom-horizon-commit.txt");
+            if (!embeddedCommit.isFile() || embeddedCommit.length() > 128) {
+                throw new IOException("в ZIP нет commit-маркера. Создай архив скриптом prepare_on_phone.py --zip");
+            }
+            try (InputStream in = new FileInputStream(embeddedCommit)) {
+                byte[] bytes = new byte[128];
+                int n = in.read(bytes);
+                String actual = n > 0 ? new String(bytes, 0, n, StandardCharsets.UTF_8).trim() : "";
+                if (!actual.equalsIgnoreCase(commit)) {
+                    throw new IOException("ZIP создан для другого commit Horizon (" + actual + ")");
+                }
+            }
+            if (!embeddedCommit.delete()) {
+                throw new IOException("не удалось убрать служебный commit-маркер из папки ресурсов");
+            }
             File markerDir = new File(shared, ".tnlom-commits");
             if (!markerDir.isDirectory() && !markerDir.mkdirs()) {
                 throw new IOException("не удалось создать папку меток ресурсов");
