@@ -691,8 +691,17 @@ public class BuildProbeActivity extends Activity {
 
     private static Map<String, String> envOverrides(File files, File usr, File preload) {
         Map<String, String> m = new java.util.LinkedHashMap<>();
+        File home = new File(files, "home");
         m.put("PREFIX", usr.getPath());
-        m.put("HOME", new File(files, "home").getPath());
+        // Newer Termux runtime components read the namespaced variables; keep the
+        // legacy PREFIX/HOME aliases as well for Rust/Python packages.
+        m.put("TERMUX__PREFIX", usr.getPath());
+        m.put("TERMUX__ROOTFS", files.getPath());
+        m.put("TERMUX__HOME", home.getPath());
+        if (files.getParentFile() != null) {
+            m.put("TERMUX_APP__DATA_DIR", files.getParentFile().getPath());
+        }
+        m.put("HOME", home.getPath());
         m.put("TMPDIR", new File(files, "tmp").getPath());
         m.put("PATH", new File(usr, "bin").getPath() + ":/system/bin");
         m.put("LD_LIBRARY_PATH", new File(usr, "lib").getPath());
