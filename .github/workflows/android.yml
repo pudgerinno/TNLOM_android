@@ -75,10 +75,209 @@ jobs:
           if [ -f "patches/by-commit/${full:0:7}.patch" ]; then
             patch_file="../patches/by-commit/${full:0:7}.patch"
           fi
-          git -C horizon apply --check --whitespace=nowarn "$patch_file" \
-            || { echo "::error::Android patch does not apply to $full"; exit 1; }
-          git -C horizon apply --whitespace=nowarn "$patch_file"
-          grep -A1 '^name = "winit"$' horizon/Cargo.lock | grep -q 'version = "0.30.13"' \
+          # The Android adaptation is based on a nearby Horizon revision. Use Git's
+          # three-way application so unrelated upstream changes (including the 26.4.1
+          # lockfile refresh) are retained while the Android-specific edits are rebased.
+          if ! git -C horizon apply --3way --whitespace=nowarn "$patch_file"; then
+            echo "::error::Android patch has conflicts against Horizon $full"
+            git -C horizon status --short
+            git -C horizon diff --name-only --diff-filter=U
+            exit 1
+          fi
+          if [ -n "$(git -C horizon diff --name-only --diff-filter=U)" ]; then
+            echo "::error::Android patch left unresolved conflicts against Horizon $full"
+            git -C horizon diff --name-only --diff-filter=U
+            exit 1
+          fi
+          git -C horizon diff --check
+          grep -A1 '^name = "winit"            || { echo "::error::Unsupported winit version"; exit 1; }
+
+          mkdir -p android/app/src/main/assets
+          schema="$(sed -nE 's/^pub const SCHEMA: i64 = ([0-9]+);$/\1/p' horizon/crates/horizon-prepare/src/lib.rs | head -1)"
+          [[ "$schema" =~ ^[1-9][0-9]*$ ]] || {
+            echo "::error::Не удалось определить schema ресурсов в Horizon $full"
+            exit 1
+          }
+          printf '%s\n%s\n' "$label" "$full" > android/app/src/main/assets/horizon_version.txt
+          printf '%s\n' "$schema" > android/app/src/main/assets/horizon_resource_schema.txt
+          cp phone/prepare_on_phone.py android/app/src/main/assets/prepare_on_phone.py
+          echo "label=$label" >> "$GITHUB_OUTPUT"
+          echo "commit=$full" >> "$GITHUB_OUTPUT"
+          echo "release_tag=android-${full:0:12}" >> "$GITHUB_OUTPUT"
+
+          curl -sSfL https://static.crates.io/crates/winit/winit-0.30.13.crate -o winit.crate
+          mkdir -p horizon/third_party/winit
+          tar -xzf winit.crate -C horizon/third_party/winit --strip-components=1
+          patch -d horizon/third_party/winit -p1 < patches/winit-gamepad.patch
+          patch -d horizon/third_party/winit -p1 < patches/winit-lifecycle.patch
+          patch -d horizon/third_party/winit -p1 < patches/winit-pointers.patch
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Validate NDK version
+        shell: bash
+        run: |
+          [[ "$NDK_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
+            echo "::error::NDK version must look like 26.3.11579264"; exit 1;
+          }
+
+      - name: Install Android SDK components
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          # sdkmanager exits normally after accepting input; `yes` then gets
+          # SIGPIPE. Preserve sdkmanager's exit code without letting that
+          # expected SIGPIPE fail the step under pipefail.
+          set +o pipefail
+          yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$SDK" \
+            "ndk;$NDK_VERSION" "platforms;android-34" "build-tools;34.0.0"
+          sdkmanager_status=${PIPESTATUS[1]}
+          set -o pipefail
+          if [ "$sdkmanager_status" -ne 0 ]; then
+            echo "::error::sdkmanager завершился с кодом $sdkmanager_status"
+            exit "$sdkmanager_status"
+          fi
+          test -d "$SDK/ndk/$NDK_VERSION" || {
+            echo "::error::NDK $NDK_VERSION не найден после установки"
+            exit 1
+          }
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+          components: rust-src
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: horizon
+
+      - run: cargo install cargo-ndk --locked
+
+      - name: Build Horizon Android native library
+        working-directory: horizon
+        env:
+          RUSTC_BOOTSTRAP: "1"
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          export ANDROID_NDK_HOME="$SDK/ndk/$NDK_VERSION"
+          mkdir -p ../android/app/src/main/jniLibs
+          TOOLS="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          BUILTINS=$("$TOOLS/aarch64-linux-android28-clang" --print-libgcc-file-name)
+          export RUSTFLAGS="-Zhas-thread-local=yes -Clink-arg=$BUILTINS"
+          cargo ndk -t arm64-v8a -o ../android/app/src/main/jniLibs build \
+            --release -p horizon-android --no-default-features \
+            -Zbuild-std=std,panic_abort,panic_unwind
+          if "$TOOLS/llvm-readelf" --dyn-syms -W \
+              ../android/app/src/main/jniLibs/arm64-v8a/libhorizon_android.so \
+              | grep -E "UND +__emutls"; then
+            echo "::error::unresolved thread-local helper"; exit 1
+          fi
+
+      - name: Bundle Java 25 runtime
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release download jre25 -R MDTCopper/android-openjdk -D jre-dl
+          mkdir jre
+          tar -xJf jre-dl/universal.tar.xz -C jre
+          # Locate the ARM64-specific archive without relying on `ls` globs.
+          # With `set -euo pipefail`, an unmatched glob makes `ls` exit 2.
+          mapfile -t arm64_archives < <(find jre-dl -maxdepth 1 -type f \
+            \( -iname '*arm64*.tar.xz' -o -iname '*aarch64*.tar.xz' \) -print | sort)
+          if [ ${#arm64_archives[@]} -eq 0 ]; then
+            echo "::error::No ARM64 JRE archive found in release jre25"
+            echo "Downloaded release assets:"
+            find jre-dl -maxdepth 1 -type f -printf '%f\n' | sort
+            exit 1
+          fi
+          bin="${arm64_archives[0]}"
+          echo "Using ARM64 JRE archive: $(basename "$bin")"
+          tar -xJf "$bin" -C jre
+          test -n "$(find jre -name libjli.so)"
+          mkdir -p android/app/src/main/assets android/app/src/main/jniLibs/arm64-v8a
+          (cd jre && zip -qr ../android/app/src/main/assets/jre.zip .)
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          "$SDK/ndk/$NDK_VERSION/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android28-clang" \
+            -O2 -Wall android/app/src/main/c/javarun.c \
+            -o android/app/src/main/jniLibs/arm64-v8a/libjavarun.so -ldl
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.7"
+
+      - name: Build APK
+        working-directory: android
+        run: gradle --no-daemon assembleDebug
+
+      - name: Prepare and verify release assets
+        id: assets
+        env:
+          LABEL: ${{ steps.source.outputs.label }}
+          COMMIT: ${{ steps.source.outputs.commit }}
+        run: |
+          set -euo pipefail
+          mkdir -p release
+          apk="$(find android/app/build/outputs/apk/debug -maxdepth 1 -name '*.apk' -print -quit)"
+          test -n "$apk"
+          cp "$apk" "release/Horizon-${LABEL}.apk"
+          (cd release && sha256sum "Horizon-${LABEL}.apk" > SHA256SUMS)
+          python3 - <<'PY'
+          import json, os
+          manifest = {
+              "schema": 1,
+              "app": "TNLOM Horizon Android",
+              "horizon_label": os.environ["LABEL"],
+              "horizon_commit": os.environ["COMMIT"],
+              "apk": f'Horizon-{os.environ["LABEL"]}.apk',
+              "resources": None,
+              "build": {
+                  "repository": os.environ["GITHUB_REPOSITORY"],
+                  "run_id": os.environ["GITHUB_RUN_ID"],
+                  "run_number": int(os.environ["GITHUB_RUN_NUMBER"]),
+                  "ndk": os.environ["NDK_VERSION"]
+              },
+              "note": "Game resources are not generated or redistributed by this workflow."
+          }
+          with open("release/manifest.json", "w", encoding="utf-8") as f:
+              json.dump(manifest, f, ensure_ascii=False, indent=2)
+              f.write("\n")
+          PY
+          unzip -t "release/Horizon-${LABEL}.apk" >/dev/null
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          APKSIGNER="$SDK/build-tools/34.0.0/apksigner"
+          "$APKSIGNER" verify --verbose "release/Horizon-${LABEL}.apk"
+          unzip -l "release/Horizon-${LABEL}.apk" | grep -q 'lib/arm64-v8a/libhorizon_android.so'
+          unzip -l "release/Horizon-${LABEL}.apk" | grep -q 'assets/jre.zip'
+          unzip -l "release/Horizon-${LABEL}.apk" | grep -q 'assets/prepare_on_phone.py'
+          unzip -l "release/Horizon-${LABEL}.apk" | grep -q 'assets/horizon_resource_schema.txt'
+          (cd release && sha256sum -c SHA256SUMS)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: horizon-android-release-${{ github.run_number }}
+          path: release/*
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish GitHub Release
+        if: github.event_name == 'workflow_dispatch'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.source.outputs.release_tag }}
+          name: Horizon Android · ${{ steps.source.outputs.label }}
+          target_commitish: ${{ github.sha }}
+          generate_release_notes: true
+          files: |
+            release/*.apk
+            release/SHA256SUMS
+            release/manifest.json
+ horizon/Cargo.lock | grep -q 'version = "0.30.13"' \
             || { echo "::error::Unsupported winit version"; exit 1; }
 
           mkdir -p android/app/src/main/assets
