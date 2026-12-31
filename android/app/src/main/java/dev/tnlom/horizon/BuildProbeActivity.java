@@ -2,6 +2,9 @@ package dev.tnlom.horizon;
 
 import android.Manifest;
 import android.app.Activity;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
 import android.database.Cursor;
@@ -15,6 +18,7 @@ import android.content.pm.PackageManager;
 import android.provider.Settings;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.View;
 import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.LinearLayout;
@@ -37,8 +41,11 @@ import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Date;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.text.SimpleDateFormat;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -55,16 +62,18 @@ public class BuildProbeActivity extends Activity {
     private Button run;
     private Button buildProject;
     private Button prepareResources;
+    private ScrollView logScroll;
     private Uri projectTree;
     private File lastArtifact;
     private boolean working;
     private static final AtomicBoolean RESOURCE_PREPARATION_RUNNING = new AtomicBoolean(false);
     private static final int PICK_PROJECT = 4107;
     private static final int EXPORT_ARTIFACT = 4108;
+    private static final int SAVE_LOG = 4110;
     private static final int MAX_PROJECT_FILES = 10000;
     private static final long MAX_PROJECT_BYTES = 1L << 30;
-    private static final int MAX_LOG_CHARS = 1_000_000;
-    private static final long MAX_LOG_FILE = 4L << 20;
+    private static final int MAX_LOG_CHARS = 1_500_000;
+    private static final long MAX_LOG_FILE = 16L << 20;
     private int copiedProjectFiles;
     private long copiedProjectBytes;
 
@@ -125,9 +134,21 @@ public class BuildProbeActivity extends Activity {
         out.setTextSize(12);
         out.setTextColor(Color.parseColor("#d6dbe5"));
         out.setTextIsSelectable(true);
-        ScrollView scroll = new ScrollView(this);
-        scroll.addView(out);
-        root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1f));
+        LinearLayout logActions = new LinearLayout(this);
+        logActions.setOrientation(LinearLayout.HORIZONTAL);
+        Button copyLog = new Button(this);
+        copyLog.setText("Копировать весь лог");
+        copyLog.setOnClickListener(v -> copyFullLog());
+        Button saveLog = new Button(this);
+        saveLog.setText("Сохранить TXT");
+        saveLog.setOnClickListener(v -> saveFullLog());
+        logActions.addView(copyLog, new LinearLayout.LayoutParams(0, -2, 1f));
+        logActions.addView(saveLog, new LinearLayout.LayoutParams(0, -2, 1f));
+        root.addView(logActions, new LinearLayout.LayoutParams(-1, -2));
+        logScroll = new ScrollView(this);
+        logScroll.setFillViewport(false);
+        logScroll.addView(out);
+        root.addView(logScroll, new LinearLayout.LayoutParams(-1, 0, 1f));
         setContentView(root);
         String savedTree = getPreferences(MODE_PRIVATE).getString("cargo_project_tree", null);
         if (savedTree != null) {
@@ -136,12 +157,15 @@ public class BuildProbeActivity extends Activity {
         }
         File old = new File(getFilesDir(), "build-probe.log");
         if (old.isFile()) {
-            try (InputStream in = new java.io.FileInputStream(old)) {
-                java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
-                byte[] buf = new byte[4096];
-                int n;
-                while ((n = in.read(buf)) > 0) bytes.write(buf, 0, n);
-                out.setText(new String(bytes.toByteArray(), StandardCharsets.UTF_8));
+            try {
+                byte[] saved = Files.readAllBytes(old.toPath());
+                String restored = new String(saved, StandardCharsets.UTF_8);
+                if (restored.length() > MAX_LOG_CHARS) {
+                    restored = "[Показан последний фрагмент; кнопка копирования включает весь журнал.]\\n"
+                            + restored.substring(restored.length() - MAX_LOG_CHARS);
+                }
+                out.setText(restored);
+                logScroll.post(() -> logScroll.fullScroll(View.FOCUS_DOWN));
             } catch (IOException ignored) {
             }
         }
@@ -164,6 +188,20 @@ public class BuildProbeActivity extends Activity {
                 log("Экспортировано: " + data.getData());
             } catch (Exception e) {
                 log("Ошибка экспорта: " + e);
+            }
+        }
+        if (requestCode == SAVE_LOG && resultCode == RESULT_OK && data != null
+                && data.getData() != null) {
+            File logFile = new File(getFilesDir(), "build-probe.log");
+            try (InputStream in = new java.io.FileInputStream(logFile);
+                 java.io.OutputStream destination = getContentResolver().openOutputStream(data.getData())) {
+                if (destination == null) throw new IOException("Не удалось открыть файл журнала");
+                byte[] buffer = new byte[65536];
+                for (int n; (n = in.read(buffer)) != -1; ) destination.write(buffer, 0, n);
+                Toast.makeText(this, "Полный лог сохранён в выбранное место", Toast.LENGTH_LONG).show();
+            } catch (Exception e) {
+                log("Не удалось сохранить лог: " + e);
+                Toast.makeText(this, "Не удалось сохранить лог: " + e.getMessage(), Toast.LENGTH_LONG).show();
             }
         }
         if (requestCode == PICK_PROJECT && resultCode == RESULT_OK && data != null && data.getData() != null) {
@@ -601,22 +639,79 @@ public class BuildProbeActivity extends Activity {
         }, "build-probe").start();
     }
 
+    private String timestamp() {
+        return new SimpleDateFormat("HH:mm:ss.SSS", Locale.ROOT).format(new Date());
+    }
+
+    private void copyFullLog() {
+        File logFile = new File(getFilesDir(), "build-probe.log");
+        if (!logFile.isFile()) {
+            Toast.makeText(this, "Журнал пока пуст", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        new Thread(() -> {
+            try {
+                if (logFile.length() > MAX_LOG_FILE) {
+                    throw new IOException("Журнал превышает безопасный лимит копирования.");
+                }
+                byte[] bytes = Files.readAllBytes(logFile.toPath());
+                String fullLog = new String(bytes, StandardCharsets.UTF_8);
+                runOnUiThread(() -> {
+                    ClipboardManager clipboard =
+                            (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                    if (clipboard == null) {
+                        Toast.makeText(this, "Буфер обмена недоступен", Toast.LENGTH_LONG).show();
+                        return;
+                    }
+                    clipboard.setPrimaryClip(ClipData.newPlainText("TNLOM Horizon — полный лог", fullLog));
+                    Toast.makeText(this,
+                            "Скопирован весь лог (" + bytes.length / 1024 + " КБ)",
+                            Toast.LENGTH_LONG).show();
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> Toast.makeText(
+                        this, "Не удалось скопировать лог: " + e.getMessage(),
+                        Toast.LENGTH_LONG).show());
+            }
+        }, "copy-full-build-log").start();
+    }
+
+    private void saveFullLog() {
+        File logFile = new File(getFilesDir(), "build-probe.log");
+        if (!logFile.isFile()) {
+            Toast.makeText(this, "Журнал пока пуст", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        String stamp = new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.ROOT).format(new Date());
+        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("text/plain");
+        intent.putExtra(Intent.EXTRA_TITLE, "TNLOM-Horizon-log-" + stamp + ".txt");
+        startActivityForResult(intent, SAVE_LOG);
+    }
+
     private synchronized void log(String line) {
-        String message = line + "\n";
+        String message = timestamp() + " | " + line + "\\n";
         runOnUiThread(() -> {
             if (out == null) return;
             String current = out.getText().toString();
             if (current.length() + message.length() > MAX_LOG_CHARS) {
-                current = current.substring(Math.max(0, current.length() - MAX_LOG_CHARS / 2));
+                int trimTo = Math.max(0, current.length() - MAX_LOG_CHARS / 2);
+                int nextLine = current.indexOf('\\n', trimTo);
+                current = nextLine >= 0 ? current.substring(nextLine + 1) : current.substring(trimTo);
+                out.setText("[ранние строки скрыты в окне; полный журнал доступен через копирование]\\n"
+                        + current + message);
+            } else {
+                out.append(message);
             }
-            out.setText(current + message);
+            if (logScroll != null) logScroll.post(() -> logScroll.fullScroll(View.FOCUS_DOWN));
         });
         File logFile = new File(getFilesDir(), "build-probe.log");
         byte[] bytes = message.getBytes(StandardCharsets.UTF_8);
         boolean append = logFile.isFile() && logFile.length() + bytes.length <= MAX_LOG_FILE;
         try (FileOutputStream f = new FileOutputStream(logFile, append)) {
-            if (!append) f.write("[старые строки журнала удалены из-за ограничения размера]\n"
-                    .getBytes(StandardCharsets.UTF_8));
+            if (!append) f.write(("[старые строки удалены: лимит журнала "
+                    + (MAX_LOG_FILE / (1 << 20)) + " МБ]\\n").getBytes(StandardCharsets.UTF_8));
             f.write(bytes);
         } catch (IOException ignored) {
         }
