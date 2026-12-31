@@ -30,6 +30,10 @@ import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.DirectoryStream;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -326,9 +330,25 @@ public class BuildProbeActivity extends Activity {
         File stage = new File(files, "toolchain-stage");
         File stagedUsr = new File(stage, "usr");
         File backup = new File(files, "usr.previous");
-        deleteTree(stage);
-        deleteTree(backup);
-        if (!stage.mkdirs()) throw new IOException("Не удалось создать временную папку toolchain.");
+        // Clear leftovers from interrupted installs. Delete symlinks themselves rather than
+        // following their (possibly dangling or external) targets.
+        if (!deleteTree(stage)) {
+            throw new IOException("Не удалось очистить временную папку прошлой установки: "
+                    + stage.getAbsolutePath());
+        }
+        if (!deleteTree(backup)) {
+            throw new IOException("Не удалось очистить резервную копию toolchain: "
+                    + backup.getAbsolutePath());
+        }
+        if (!stage.mkdir()) {
+            throw new IOException("Не удалось создать временную папку toolchain: "
+                    + stage.getAbsolutePath()
+                    + "; папка приложения=" + files.getAbsolutePath()
+                    + "; родитель существует=" + files.isDirectory()
+                    + "; доступна запись=" + files.canWrite()
+                    + "; свободно МБ=" + files.getUsableSpace() / (1L << 20)
+                    + "; путь уже существует=" + stage.exists());
+        }
         int code = exec(Arrays.asList("/system/bin/tar", "-xzf", archive.getAbsolutePath(),
                 "-C", stage.getAbsolutePath()), null, 30);
         archive.delete();
@@ -506,12 +526,25 @@ public class BuildProbeActivity extends Activity {
         return null;
     }
 
-    private void deleteTree(File file) {
-        if (file.isDirectory()) {
-            File[] children = file.listFiles();
-            if (children != null) for (File child : children) deleteTree(child);
+    private boolean deleteTree(File file) {
+        if (file == null) return true;
+        Path path = file.toPath();
+        try {
+            // NOFOLLOW_LINKS is essential for Termux packages: symlinks may point outside
+            // the staging directory or may be dangling until the toolchain is installed.
+            if (Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS)) {
+                try (DirectoryStream<Path> children = Files.newDirectoryStream(path)) {
+                    for (Path child : children) {
+                        if (!deleteTree(child.toFile())) return false;
+                    }
+                }
+            }
+            Files.deleteIfExists(path);
+            return !Files.exists(path, LinkOption.NOFOLLOW_LINKS);
+        } catch (IOException e) {
+            log("Не удалось удалить временный путь " + file.getAbsolutePath() + ": " + e.getMessage());
+            return false;
         }
-        if (file.exists()) file.delete();
     }
 
     private void start() {
