@@ -8,7 +8,7 @@
 - Private Minecraft data: `VANILLA_DATA_REPO` + `VANILLA_DATA_TOKEN`
 
 The default Horizon commit is stored in the repository-root `horizon-ref.txt` and is shared by the APK and resource workflows. Leave `horizon_version` blank to use that exact pinned commit, or provide a mirror release tag / commit hash to override it. CI checks out the exact upstream Horizon commit and probes available official Minecraft release versions from newest to oldest.
- It attempts to build `horizon-prepare` and prepare resources against each Minecraft version present in the private dataset. The first successful preparation is the automatically selected compatible resource set. No Minecraft version or resource schema is hard-coded.
+It attempts to build `horizon-prepare` and prepare resources against each Minecraft version present in the private dataset. The first successful preparation is the automatically selected compatible resource set. No Minecraft version or resource schema is hard-coded.
 
 The published release is tagged `resources-horizon-<full Horizon commit>`. Its `manifest.json` binds the archive name, SHA-256, byte size, exact Horizon commit, automatically detected Minecraft version, and resource schema. Android derives the Horizon commit from the APK's bundled `horizon_version.txt`, downloads only the matching resource release, validates the manifest and SHA-256, then installs the detected Minecraft resource folder. The Minecraft version remains internal metadata; users do not choose it.
 
