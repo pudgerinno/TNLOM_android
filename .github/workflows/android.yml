@@ -222,6 +222,22 @@ jobs:
           fi
 
           mkdir -p android/app/src/main/assets
+          # Android's std filesystem lock may report Unsupported. Keep the same
+          # narrow fallback used by the on-device source build, but compile it here.
+          python3 - <<'PY'
+          from pathlib import Path
+          path = Path("horizon/crates/horizon-prepare/src/lib.rs")
+          source = path.read_text(encoding="utf-8")
+          old = "Err(fs::TryLockError::Error(e)) => return Err(error(e)),"
+          new = (
+              "Err(fs::TryLockError::Error(e)) if e.kind() == std::io::ErrorKind::Unsupported => {}\n        "
+              + old
+          )
+          count = source.count(old)
+          if count != 1:
+              raise SystemExit(f"Expected one horizon-prepare lock anchor, found {count}")
+          path.write_text(source.replace(old, new, 1), encoding="utf-8")
+          PY
           schema="$(sed -nE 's/^pub const SCHEMA: i64 = ([0-9]+);$/\1/p' horizon/crates/horizon-prepare/src/lib.rs | head -1)"
           [[ "$schema" =~ ^[1-9][0-9]*$ ]] || {
             echo "::error::Не удалось определить schema ресурсов в Horizon $full"
@@ -307,6 +323,17 @@ jobs:
             echo "::error::unresolved thread-local helper"; exit 1
           fi
 
+          # Prebuild the resource preparer for Android ARM64. This removes the
+          # multi-minute Rust/Cargo compilation from the user's first phone run.
+          unset RUSTFLAGS
+          cargo ndk -t arm64-v8a build --release -p horizon-prepare --bin horizon-prepare
+          PREPARER="target/aarch64-linux-android/release/horizon-prepare"
+          test -s "$PREPARER" || {
+            echo "::error::Android horizon-prepare binary was not produced"; exit 1;
+          }
+          "$TOOLS/llvm-readelf" -h "$PREPARER" | grep -q 'Machine:.*AArch64'
+          install -m 755 "$PREPARER" ../android/app/src/main/assets/horizon-prepare
+
       - name: Bundle Java 25 runtime
         env:
           GH_TOKEN: ${{ github.token }}
@@ -384,6 +411,7 @@ jobs:
           unzip -l "release/Horizon-${LABEL}.apk" | grep -q 'lib/arm64-v8a/libhorizon_android.so'
           unzip -l "release/Horizon-${LABEL}.apk" | grep -q 'assets/jre.zip'
           unzip -l "release/Horizon-${LABEL}.apk" | grep -q 'assets/prepare_on_phone.py'
+          unzip -l "release/Horizon-${LABEL}.apk" | grep -q 'assets/horizon-prepare'
           unzip -l "release/Horizon-${LABEL}.apk" | grep -q 'assets/horizon_resource_schema.txt'
           (cd release && sha256sum -c SHA256SUMS)
 
