@@ -100,8 +100,15 @@ jobs:
         run: |
           set -euo pipefail
           SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          # sdkmanager exits normally after accepting input; `yes` then gets
+          # SIGPIPE. Preserve sdkmanager's exit code without letting that
+          # expected SIGPIPE fail the step under pipefail.
+          set +o pipefail
           yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$SDK" \
             "ndk;$NDK_VERSION" "platforms;android-34" "build-tools;34.0.0"
+          sdkmanager_status=${PIPESTATUS[1]}
+          set -o pipefail
+          exit "$sdkmanager_status"
           test -d "$SDK/ndk/$NDK_VERSION"
 
       - uses: dtolnay/rust-toolchain@stable
