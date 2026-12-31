@@ -329,44 +329,6 @@ index 5b482b1d67..b0f197b176 100644
                  Role::Button(b) => state.set(*b, true),
                  Role::Look { .. } | Role::Ignore => {}
              }
-diff --git a/crates/horizon-client-render/src/touch/custom.rs b/crates/horizon-client-render/src/touch/custom.rs
-index 370a33d409..c79fdeb66a 100644
---- a/crates/horizon-client-render/src/touch/custom.rs
-+++ b/crates/horizon-client-render/src/touch/custom.rs
-@@ -21,6 +21,9 @@ pub const UNASSIGNED: &str = "key.keyboard.unknown";
- pub struct CustomButton {
-     /// `key.keyboard.*`, `action:` and a key mapping name, or [`UNASSIGNED`].
-     pub key: String,
-+    /// Its text on the button; the key's name when empty.
-+    #[serde(default)]
-+    pub label: String,
-     /// Where it sits in each [`Mode`](super::Mode).
-     pub layouts: [Placement; 3],
- }
-@@ -35,6 +38,7 @@ impl CustomButton {
-         );
-         Self {
-             key,
-+            label: String::new(),
-             layouts: [place; 3],
-         }
-     }
-@@ -50,6 +54,9 @@ impl CustomButton {
- 
-     /// What the button shows: the key's name or the action's translated name.
-     pub fn label(&self) -> String {
-+        if !self.label.is_empty() {
-+            return self.label.chars().take(8).collect();
-+        }
-         if self.key == UNASSIGNED {
-             return crate::lang::get("horizon.touch.button");
-         }
-@@ -199,3 +206,5 @@ impl TouchControls {
-         }
-     }
- }
-+
-+
 diff --git a/crates/horizon-client-render/src/touch/draw.rs b/crates/horizon-client-render/src/touch/draw.rs
 index e9d0dfdaaa..9c4e4d450f 100644
 --- a/crates/horizon-client-render/src/touch/draw.rs
@@ -589,68 +551,6 @@ index e9d0dfdaaa..9c4e4d450f 100644
      #[test]
      fn a_long_label_shrinks_to_fit_and_a_short_one_keeps_its_size() {
          let a = atlas();
-diff --git a/crates/horizon-client-render/src/touch/tests/custom.rs b/crates/horizon-client-render/src/touch/tests/custom.rs
-index 50728c998c..8c2569f806 100644
---- a/crates/horizon-client-render/src/touch/tests/custom.rs
-+++ b/crates/horizon-client-render/src/touch/tests/custom.rs
-@@ -185,3 +185,57 @@ fn custom_buttons_are_drawn() {
-     t.settings.custom_buttons[0].layouts[0].opacity = 0.0;
-     assert_eq!(count(&t), without);
- }
-+
-+#[test]
-+fn a_lost_finger_up_still_releases_the_key() {
-+    let mut t = with_button("key.keyboard.z");
-+    let [x, y] = t.settings.custom_buttons[0].layouts[0].center;
-+    t.update(7, [x, y], true, false);
-+    assert_eq!(t.key_events(), [("key.keyboard.z".into(), true)]);
-+    t.release_lost(|id| id == 7);
-+    assert!(t.key_events().is_empty());
-+    t.release_lost(|_| false);
-+    assert_eq!(t.key_events(), [("key.keyboard.z".into(), false)]);
-+    assert_eq!(t.held_custom_tokens().count(), 0);
-+}
-+
-+#[test]
-+fn the_launchers_file_gives_working_buttons() {
-+    let at = |x: f32, y: f32| serde_json::json!({"center":[x,y],"size":0.105,"opacity":0.65});
-+    let row: Vec<_> = (0..14).map(|_| at(0.5, 0.5)).collect();
-+    let json = serde_json::json!({
-+        "button_visibility": [0,0,0,0,0,0,0,0,0,0,0,0,0,0],
-+        "layouts": [row.clone(), row.clone(), row],
-+        "custom_buttons": [{"key":"key.keyboard.space","label":"Jump","layouts":[at(0.3,0.25),at(0.3,0.25),at(0.3,0.25)]},
-+                           {"key":"action:key.attack","label":"Hit","layouts":[at(0.4,0.25),at(0.4,0.25),at(0.4,0.25)]}]
-+    });
-+    let path = std::env::temp_dir().join("touch_test.json");
-+    std::fs::write(&path, json.to_string()).unwrap();
-+    let mut t = TouchControls::default();
-+    t.force_crosshair = true;
-+    t.settings = super::layout::Settings::load(&path);
-+    assert_eq!(t.settings.custom_buttons.len(), 2);
-+    t.viewport(2400, 1080);
-+    let d = t.update(3, [0.3, 0.25], true, false);
-+    assert_eq!(d, [0.0; 2]);
-+    assert_eq!(t.key_events(), [("key.keyboard.space".into(), true)]);
-+    assert_eq!(t.held_custom_tokens().collect::<Vec<_>>(), ["key.keyboard.space"]);
-+    t.update(3, [0.3, 0.25], false, true);
-+    assert_eq!(t.held_custom_tokens().count(), 0);
-+}
-+
-+#[test]
-+fn the_attack_button_attacks_once_and_holds_only_after_the_delay() {
-+    let mut t = TouchControls::default();
-+    t.viewport(1920, 1080);
-+    t.attack_hold = std::time::Duration::from_millis(40);
-+    let [x, y] = t.settings.layouts[0][Control::Attack as usize].center;
-+    t.update(1, [x, y], true, false);
-+    // The landing is one pulse; the finger does not hold yet.
-+    assert_eq!(t.poll_state().triggers[1], 1.0);
-+    assert_eq!(t.state().triggers[1], 0.0);
-+    std::thread::sleep(std::time::Duration::from_millis(60));
-+    assert_eq!(t.state().triggers[1], 1.0);
-+    t.update(1, [x, y], false, true);
-+    assert_eq!(t.state().triggers[1], 0.0);
-+}
 diff --git a/crates/horizon-client/src/entry.rs b/crates/horizon-client/src/entry.rs
 index ba0f77fffd..3318cd0c5b 100644
 --- a/crates/horizon-client/src/entry.rs
@@ -677,98 +577,6 @@ index bdaad2b8fc..4d91f20da7 100644
      keyboard::{KeyCode, PhysicalKey},
      window::{CursorGrabMode, Window, WindowId},
  };
-diff --git a/crates/horizon-client/src/game/interface/pad/mod.rs b/crates/horizon-client/src/game/interface/pad/mod.rs
-index d4efe1483c..7ca14e1d89 100644
---- a/crates/horizon-client/src/game/interface/pad/mod.rs
-+++ b/crates/horizon-client/src/game/interface/pad/mod.rs
-@@ -62,6 +62,14 @@ fn style_named(name: &str) -> Result<GlyphStyle> {
- /// The controllers and the state the game last acted on.
- #[derive(Default)]
- pub(super) struct Pads {
-+    /// The on-screen controls (Android).
-+    pub(super) touch: TouchPad,
-+    /// An Android gamepad's held buttons.
-+    pub(super) keys: PadState,
-+    /// The tokens of the player's touch buttons the game holds down, with the tick each began.
-+    /// The device of the last finger, for the keyboard events the on-screen buttons send.
-+    pub(super) touch_device: Option<winit::event::DeviceId>,
-+    pub(super) custom_down: std::collections::BTreeMap<String, u64>,
-     /// Splitscreen: this player's pad, read by `PadRouter` for every game, instead of the pads.
-     pub(super) feed: Option<PadState>,
-     /// The pad behind `feed`.
-@@ -158,6 +166,26 @@ struct StickSample {
-     stock: bool,
- }
- 
-+/// `TouchControls` as this port sets them up.
-+pub(super) struct TouchPad(pub(super) horizon_client_render::touch::TouchControls);
-+impl Default for TouchPad {
-+    fn default() -> Self {
-+        Self(super::touch_input::controls())
-+    }
-+}
-+impl std::ops::Deref for TouchPad {
-+    type Target = horizon_client_render::touch::TouchControls;
-+    fn deref(&self) -> &Self::Target {
-+        &self.0
-+    }
-+}
-+impl std::ops::DerefMut for TouchPad {
-+    fn deref_mut(&mut self) -> &mut Self::Target {
-+        &mut self.0
-+    }
-+}
-+
-+
- #[derive(Clone, Copy, PartialEq, Eq)]
- struct Context {
-     screen: u64,
-@@ -422,7 +450,10 @@ impl Game<'_> {
-         // A registered input source drives in the pad modules' place: they read no pad and act on
-         // nothing, as when controllers are off, so a pad's events can't disagree with what the
-         // source answers.
--        if !self.settings.controller.enabled || self.input_source.is_some() {
-+        self.touch_idle(event_loop);
-+        if self.pad_path_off()
-+            || self.input_source.is_some()
-+        {
-             self.pad_output_off();
-             self.pad_cancel_inputs(event_loop);
-             // The radial menu closed with the pad: its overlay fades out, as for a cancel.
-@@ -453,6 +484,7 @@ impl Game<'_> {
-         } else {
-             hardware
-         };
-+        let hardware = hardware.merge(&self.android_pad_state());
-         // A person's pad, for `input-log` and the repro recording; the virtual
-         // pad is an agent's `pad` line and is recorded as that.
-         let hardware_edges = self.pad.hardware_edges(hardware);
-@@ -507,7 +539,7 @@ impl Game<'_> {
-             }
-         }
-         let edges = self.pad.edges.update(&state, threshold);
--        if activity && self.pad_focused() {
-+        if activity && self.pad_focused() && self.pad_counts_as_used() {
-             self.last_input = Instant::now();
-             self.pad.in_use = true;
-             self.pad.keyboard_took_over = false;
-@@ -563,6 +595,16 @@ impl Game<'_> {
-         self.pad_menu_frame(event_loop);
-     }
- 
-+    /// Android's back gesture, sent on as a controller button.
-+    pub(in crate::game) fn touch_back(
-+        &mut self,
-+        event_loop: &dyn EventLoopCtl,
-+        button: Button,
-+        down: bool,
-+    ) {
-+        self.pad_edge(event_loop, button, down);
-+    }
-+
-     fn pad_edge(&mut self, event_loop: &dyn EventLoopCtl, button: Button, down: bool) {
-         let ticking = self.title.is_none() && self.screen == Screen::Playing && !self.pause;
-         if down {
 diff --git a/crates/horizon-client/src/game/interface/pad/radial_play.rs b/crates/horizon-client/src/game/interface/pad/radial_play.rs
 index 3d4e512637..22a81258b7 100644
 --- a/crates/horizon-client/src/game/interface/pad/radial_play.rs
@@ -1486,3 +1294,86 @@ index f6d7579eac..5972aedc4e 100644
      return Err("GuestStackUnavailable: stack inspection is unsupported on this platform");
      #[cfg(any(target_os = "linux", target_vendor = "apple", windows))]
      Ok(())
+
+diff --git a/crates/horizon-client/src/game/interface/pad/mod.rs b/crates/horizon-client/src/game/interface/pad/mod.rs
+--- a/crates/horizon-client/src/game/interface/pad/mod.rs
++++ b/crates/horizon-client/src/game/interface/pad/mod.rs
+@@ -61,4 +61,8 @@
+ /// The controllers and the state the game last acted on.
+ #[derive(Default)]
+ pub(super) struct Pads {
++    /// The on-screen controls (Android).
++    pub(super) touch: TouchPad,
++    /// An Android gamepad's held buttons.
++    pub(super) keys: PadState,
++    /// The tokens of the player's touch buttons the game holds down, with the tick each began.
++    /// The device of the last finger, for the keyboard events the on-screen buttons send.
++    pub(super) touch_device: Option<winit::event::DeviceId>,
++    pub(super) custom_down: std::collections::BTreeMap<String, u64>,
+     /// Splitscreen: this player's pad, read by `PadRouter` for every game, instead of the pads.
+@@ -156,11 +160,31 @@
+ /// The movement keys a gameplay tick took from the stick.
+ #[derive(Clone, Copy)]
+ struct StickSample {
+     keys: [bool; 4],
+     /// The stock stick's own, which the next tick keeps within a margin so a stick resting on an
+     /// edge doesn't flicker them (`gamepad::eight_direction_keys_held`); a mod's
+     /// `ControllerMove` answer has none to keep.
+     stock: bool,
+ }
+ 
++/// `TouchControls` as this port sets them up.
++pub(super) struct TouchPad(pub(super) horizon_client_render::touch::TouchControls);
++impl Default for TouchPad {
++    fn default() -> Self {
++        Self(super::touch_input::controls())
++    }
++}
++impl std::ops::Deref for TouchPad {
++    type Target = horizon_client_render::touch::TouchControls;
++    fn deref(&self) -> &Self::Target {
++        &self.0
++    }
++}
++impl std::ops::DerefMut for TouchPad {
++    fn deref_mut(&mut self) -> &mut Self::Target {
++        &mut self.0
++    }
++}
++
++
+ #[derive(Clone, Copy, PartialEq, Eq)]
+ struct Context {
+@@ -462,4 +486,5 @@
+         // A registered input source drives in the pad modules' place: they read no pad and act on
+         // nothing, as when controllers are off, so a pad's events can't disagree with what the
+         // source answers.
+-        if !self.settings.controller.enabled || self.input_source.is_some() {
++        self.touch_idle(event_loop);
++        if self.pad_path_off() || self.input_source.is_some() {
+@@ -501,6 +526,7 @@
+         let hardware = if self.pad.by_letter(&self.settings.controller) {
+             hardware.by_letter()
+         } else {
+             hardware
+         };
++        let hardware = hardware.merge(&self.android_pad_state());
+         // A person's pad, for `input-log` and the repro recording; the virtual
+@@ -569,1 +595,1 @@
+-        if activity && self.pad_focused() {
++        if activity && self.pad_focused() && self.pad_counts_as_used() {
+@@ -611,4 +637,14 @@
+         self.pad_menu_frame(event_loop);
+     }
+ 
++    /// Android's back gesture, sent on as a controller button.
++    pub(in crate::game) fn touch_back(
++        &mut self,
++        event_loop: &dyn EventLoopCtl,
++        button: Button,
++        down: bool,
++    ) {
++        self.pad_edge(event_loop, button, down);
++    }
++
+     fn pad_edge(&mut self, event_loop: &dyn EventLoopCtl, button: Button, down: bool) {
