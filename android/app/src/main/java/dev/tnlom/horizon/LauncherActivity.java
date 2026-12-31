@@ -97,11 +97,33 @@ public class LauncherActivity extends Activity {
 
     private final File shared = new File(Environment.getExternalStorageDirectory(), "Horizon");
 
-    /** Resources are valid only for the exact Horizon commit embedded in this APK. */
+    /** Resource format expected by the native library bundled into this APK. */
+    private int expectedResourceSchema() {
+        try (InputStream in = getAssets().open("horizon_resource_schema.txt");
+             java.io.BufferedReader reader = new java.io.BufferedReader(
+                     new java.io.InputStreamReader(in, StandardCharsets.UTF_8))) {
+            int value = Integer.parseInt(reader.readLine().trim());
+            return value > 0 ? value : -1;
+        } catch (Exception e) {
+            return -1;
+        }
+    }
+
+    /** Resources are valid only for the exact Horizon commit, Minecraft version and schema in this APK. */
     private boolean resourcesMatchInstalledBuild(File folder) {
         String expected = installedBuild()[1];
         if (!expected.matches("[0-9a-fA-F]{40}")) return false;
-        if (!new File(folder, "horizon-resources.json").isFile()) return false;
+        File metadata = new File(folder, "horizon-resources.json");
+        if (!metadata.isFile() || metadata.length() <= 0 || metadata.length() > (1 << 20)) return false;
+        int schema = expectedResourceSchema();
+        if (schema <= 0) return false;
+        try (InputStream in = new FileInputStream(metadata)) {
+            JSONObject info = new JSONObject(new String(readAll(in, 1 << 20), StandardCharsets.UTF_8));
+            if (info.optInt("schema", -1) != schema
+                    || !folder.getName().equals(info.optString("minecraft", ""))) return false;
+        } catch (IOException | JSONException | RuntimeException e) {
+            return false;
+        }
         File marker = new File(new File(shared, ".tnlom-commits"), folder.getName() + ".txt");
         if (!marker.isFile() || marker.length() > 128) return false;
         try (InputStream in = new FileInputStream(marker)) {
@@ -1956,13 +1978,9 @@ public class LauncherActivity extends Activity {
             } catch (JSONException e) {
                 throw new IOException("manifest ресурсов повреждён", e);
             }
-            int expectedSchema;
-            try (InputStream schemaIn = getAssets().open("horizon_resource_schema.txt");
-                 java.io.BufferedReader reader = new java.io.BufferedReader(
-                         new java.io.InputStreamReader(schemaIn, StandardCharsets.UTF_8))) {
-                expectedSchema = Integer.parseInt(reader.readLine().trim());
-            } catch (Exception e) {
-                throw new IOException("в APK не найден ожидаемый формат ресурсов Horizon", e);
+            int expectedSchema = expectedResourceSchema();
+            if (expectedSchema <= 0) {
+                throw new IOException("в APK не найден ожидаемый формат ресурсов Horizon");
             }
             if (resourceInfo.optInt("schema", -1) != expectedSchema) {
                 throw new IOException("несовместимая schema ресурсов: получено "
