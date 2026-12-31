@@ -1897,8 +1897,21 @@ public class LauncherActivity extends Activity {
             } catch (JSONException e) {
                 throw new IOException("manifest ресурсов повреждён", e);
             }
-            if (resourceInfo.optInt("schema", -1) <= 0) {
-                throw new IOException("manifest ресурсов не содержит корректную schema");
+            int expectedSchema;
+            try (InputStream schemaIn = getAssets().open("horizon_resource_schema.txt");
+                 java.io.BufferedReader reader = new java.io.BufferedReader(
+                         new java.io.InputStreamReader(schemaIn, StandardCharsets.UTF_8))) {
+                expectedSchema = Integer.parseInt(reader.readLine().trim());
+            } catch (Exception e) {
+                throw new IOException("в APK не найден ожидаемый формат ресурсов Horizon", e);
+            }
+            if (resourceInfo.optInt("schema", -1) != expectedSchema) {
+                throw new IOException("несовместимая schema ресурсов: получено "
+                        + resourceInfo.optInt("schema", -1) + ", APK ожидает " + expectedSchema);
+            }
+            if (!version.equals(resourceInfo.optString("minecraft", ""))) {
+                throw new IOException("папка ресурсов " + version
+                        + " не совпадает с Minecraft-версией в manifest");
             }
             String commit = installedBuild()[1];
             if (!commit.matches("[0-9a-fA-F]{40}")) {

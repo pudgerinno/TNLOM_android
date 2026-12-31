@@ -236,8 +236,11 @@ def prepare_candidate(version_entry, mc_dirs, libraries, env):
         raise RuntimeError(f"Horizon не создал horizon-resources.json для Minecraft {version_id}")
     resource_meta = json.loads(metadata_path.read_text(encoding="utf-8"))
     schema = resource_meta.get("schema")
-    if not isinstance(schema, int) or schema <= 0:
-        raise RuntimeError(f"У ресурсов Minecraft {version_id} отсутствует корректная schema")
+    if not isinstance(schema, int) or schema != expected_schema:
+        raise RuntimeError(
+            f"У ресурсов Minecraft {version_id} schema={schema!r}, "
+            f"ожидалась schema={expected_schema} для Horizon {actual_commit}"
+        )
     return version_id, out, schema
 
 
@@ -273,6 +276,12 @@ def main():
     # На Android блокировка файлов в std может быть не реализована: тогда работаем без неё.
     lib = SRC / "crates/horizon-prepare/src/lib.rs"
     source = lib.read_text()
+    import re
+    schema_match = re.search(r"pub const SCHEMA: i64 = ([0-9]+);", source)
+    if not schema_match:
+        raise RuntimeError("Не удалось определить schema ресурсов для этого commit Horizon")
+    expected_schema = int(schema_match.group(1))
+    print(f"Ожидаемая schema Horizon: {expected_schema}")
     old = "Err(fs::TryLockError::Error(e)) => return Err(error(e)),"
     if old not in source:
         sys.exit("Исходники Horizon не те, что ожидались.")

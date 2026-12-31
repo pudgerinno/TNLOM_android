@@ -82,7 +82,13 @@ jobs:
             || { echo "::error::Unsupported winit version"; exit 1; }
 
           mkdir -p android/app/src/main/assets
+          schema="$(sed -nE 's/^pub const SCHEMA: i64 = ([0-9]+);$/\1/p' horizon/crates/horizon-prepare/src/lib.rs | head -1)"
+          [[ "$schema" =~ ^[1-9][0-9]*$ ]] || {
+            echo "::error::Не удалось определить schema ресурсов в Horizon $full"
+            exit 1
+          }
           printf '%s\n%s\n' "$label" "$full" > android/app/src/main/assets/horizon_version.txt
+          printf '%s\n' "$schema" > android/app/src/main/assets/horizon_resource_schema.txt
           cp phone/prepare_on_phone.py android/app/src/main/assets/prepare_on_phone.py
           echo "label=$label" >> "$GITHUB_OUTPUT"
           echo "commit=$full" >> "$GITHUB_OUTPUT"
@@ -238,6 +244,7 @@ jobs:
           unzip -l "release/Horizon-${LABEL}.apk" | grep -q 'lib/arm64-v8a/libhorizon_android.so'
           unzip -l "release/Horizon-${LABEL}.apk" | grep -q 'assets/jre.zip'
           unzip -l "release/Horizon-${LABEL}.apk" | grep -q 'assets/prepare_on_phone.py'
+          unzip -l "release/Horizon-${LABEL}.apk" | grep -q 'assets/horizon_resource_schema.txt'
           (cd release && sha256sum -c SHA256SUMS)
 
       - uses: actions/upload-artifact@v4
