@@ -167,13 +167,13 @@ class AssetDownloader:
         url_path = f"/{digest[:2]}/{digest}"
         url = f"https://{self.HOST}{url_path}"
         for attempt in range(1, 6):
+            connection = self._connection()
             fd, temp_name = tempfile.mkstemp(
                 prefix=f".{path.name}.", suffix=".part", dir=str(path.parent)
             )
             part = Path(temp_name)
             got = 0
             hasher = hashlib.sha1()
-            connection = self._connection()
             try:
                 with os.fdopen(fd, "wb") as output:
                     connection.request(
@@ -234,7 +234,7 @@ class AssetDownloader:
                 else:
                     retryable = isinstance(error, (
                         urllib.error.URLError, TimeoutError, ConnectionError,
-                        ssl.SSLError, http.client.HTTPException, OSError,
+                        ssl.SSLError, http.client.HTTPException,
                     ))
                 if not retryable or attempt == 5:
                     raise
