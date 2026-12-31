@@ -1311,7 +1311,7 @@ diff --git a/crates/horizon-client/src/game/interface/pad/mod.rs b/crates/horizo
 +    pub(super) touch_device: Option<winit::event::DeviceId>,
 +    pub(super) custom_down: std::collections::BTreeMap<String, u64>,
      /// Splitscreen: this player's pad, read by `PadRouter` for every game, instead of the pads.
-@@ -156,12 +160,32 @@
+@@ -156,12 +164,32 @@
  /// The movement keys a gameplay tick took from the stick.
  #[derive(Clone, Copy)]
  struct StickSample {
@@ -1344,14 +1344,14 @@ diff --git a/crates/horizon-client/src/game/interface/pad/mod.rs b/crates/horizo
 +
  #[derive(Clone, Copy, PartialEq, Eq)]
  struct Context {
-@@ -462,4 +486,5 @@
+@@ -462,4 +490,5 @@
          // A registered input source drives in the pad modules' place: they read no pad and act on
          // nothing, as when controllers are off, so a pad's events can't disagree with what the
          // source answers.
 -        if !self.settings.controller.enabled || self.input_source.is_some() {
 +        self.touch_idle(event_loop);
 +        if self.pad_path_off() || self.input_source.is_some() {
-@@ -501,6 +526,7 @@
+@@ -501,6 +530,7 @@
          let hardware = if self.pad.by_letter(&self.settings.controller) {
              hardware.by_letter()
          } else {
@@ -1359,10 +1359,10 @@ diff --git a/crates/horizon-client/src/game/interface/pad/mod.rs b/crates/horizo
          };
 +        let hardware = hardware.merge(&self.android_pad_state());
          // A person's pad, for `input-log` and the repro recording; the virtual
-@@ -569,1 +595,1 @@
+@@ -569,1 +599,1 @@
 -        if activity && self.pad_focused() {
 +        if activity && self.pad_focused() && self.pad_counts_as_used() {
-@@ -611,4 +637,14 @@
+@@ -611,4 +641,14 @@
          self.pad_menu_frame(event_loop);
      }
  
