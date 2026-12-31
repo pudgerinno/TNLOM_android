@@ -56,7 +56,11 @@ final class KeyboardButton {
         File target = file(context);
         File temp = new File(context.getFilesDir(), "keyboard_button.txt.part");
         File backup = new File(context.getFilesDir(), "keyboard_button.txt.previous");
-        backup.delete();
+        if (backup.exists()) {
+            if (target.exists()) backup.delete();
+            else if (!backup.renameTo(target)) return;
+        }
+        temp.delete();
         try (FileOutputStream out = new FileOutputStream(temp)) {
             out.write(String.format(java.util.Locale.ROOT, "%d %.4f %.4f", (int) value[0], value[1], value[2])
                     .getBytes(StandardCharsets.UTF_8));

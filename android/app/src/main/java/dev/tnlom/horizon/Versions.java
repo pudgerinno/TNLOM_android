@@ -41,7 +41,11 @@ final class Versions {
             }
             File part = new File(parent, cache.getName() + ".part");
             File backup = new File(parent, cache.getName() + ".previous");
-            backup.delete();
+            if (backup.exists()) {
+                if (cache.exists()) backup.delete();
+                else if (!backup.renameTo(cache)) throw new IOException("Не удалось восстановить кэш каталога версий.");
+            }
+            part.delete();
             try (FileOutputStream out = new FileOutputStream(part)) {
                 out.write(body.getBytes(StandardCharsets.UTF_8));
                 out.getFD().sync();

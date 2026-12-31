@@ -85,7 +85,11 @@ final class Catalog {
             }
             File part = new File(parent, cache.getName() + ".part");
             File backup = new File(parent, cache.getName() + ".previous");
-            backup.delete();
+            if (backup.exists()) {
+                if (cache.exists()) backup.delete();
+                else if (!backup.renameTo(cache)) throw new IOException("не восстановить кэш каталога");
+            }
+            part.delete();
             try (FileOutputStream save = new FileOutputStream(part)) {
                 save.write(data);
                 save.getFD().sync();
@@ -230,7 +234,11 @@ final class Catalog {
             }
             File target = new File(folder, project.file);
             File backup = new File(folder, project.file + ".previous");
-            backup.delete();
+            if (backup.exists()) {
+                if (target.exists()) backup.delete();
+                else if (!backup.renameTo(target)) throw new IOException("не восстановить предыдущий файл мода");
+            }
+            temp.delete();
             boolean hadTarget = target.exists();
             if (hadTarget && !target.renameTo(backup)) throw new IOException("не сохранить предыдущую версию");
             if (!temp.renameTo(target)) {
@@ -270,7 +278,11 @@ final class Catalog {
         File temp = new File(gameDir, "horizon-mods.txt.part");
         File backup = new File(gameDir, "horizon-mods.txt.previous");
         File target = file;
-        backup.delete();
+        if (backup.exists()) {
+            if (target.exists()) backup.delete();
+            else if (!backup.renameTo(target)) throw new IOException("не восстановить предыдущий список модов");
+        }
+        temp.delete();
         try (FileOutputStream out = new FileOutputStream(temp)) {
             out.write(text.toString().getBytes(StandardCharsets.UTF_8));
             out.getFD().sync();

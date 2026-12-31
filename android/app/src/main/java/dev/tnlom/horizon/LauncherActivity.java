@@ -132,19 +132,63 @@ public class LauncherActivity extends Activity {
         }
         String saved = prefs == null ? null : prefs.getString("minecraftVersion", null);
         if (saved != null && saved.matches("[A-Za-z0-9._-]+")
-                && resourcesMatchInstalledBuild(new File(shared, saved))) return saved;
+                && resourcesMatchInstalledBuild(new File(shared, saved))
+                && rememberCurrentVersion(saved)) return saved;
         File[] entries = shared.listFiles();
         if (entries != null) {
             for (File entry : entries) {
                 if (entry.isDirectory() && entry.getName().matches("[A-Za-z0-9._-]+")
-                        && resourcesMatchInstalledBuild(entry)) {
-                    if (prefs != null) prefs.edit().putString("minecraftVersion", entry.getName()).apply();
+                        && resourcesMatchInstalledBuild(entry)
+                        && rememberCurrentVersion(entry.getName())) {
                     return entry.getName();
                 }
             }
         }
         return null;
     }
+
+    /** Repairs current-version.txt after a process died in the middle of a resource install. */
+    private boolean rememberCurrentVersion(String version) {
+        File current = new File(shared, "current-version.txt");
+        File temp = new File(shared, "current-version.txt.part");
+        File backup = new File(shared, "current-version.txt.previous");
+        if (backup.exists()) {
+            if (current.exists()) delete(backup);
+            else if (!backup.renameTo(current)) return false;
+        }
+        if (current.isFile() && current.length() <= 128) {
+            try (InputStream in = new FileInputStream(current)) {
+                byte[] bytes = new byte[128];
+                int n = in.read(bytes);
+                if (n > 0 && version.equals(new String(bytes, 0, n, StandardCharsets.UTF_8).trim())) {
+                    if (prefs != null) prefs.edit().putString("minecraftVersion", version).apply();
+                    return true;
+                }
+            } catch (IOException ignored) {
+            }
+        }
+        delete(temp);
+        try (FileOutputStream out = new FileOutputStream(temp)) {
+            out.write((version + "\\n").getBytes(StandardCharsets.UTF_8));
+            out.getFD().sync();
+        } catch (IOException e) {
+            delete(temp);
+            return false;
+        }
+        if (current.exists() && !current.renameTo(backup)) {
+            delete(temp);
+            return false;
+        }
+        if (!temp.renameTo(current)) {
+            if (backup.exists()) backup.renameTo(current);
+            delete(temp);
+            return false;
+        }
+        delete(backup);
+        if (prefs != null) prefs.edit().putString("minecraftVersion", version).apply();
+        return true;
+    }
+
     private SharedPreferences prefs;
     private int[] c;
     private int page;
@@ -1706,6 +1750,14 @@ public class LauncherActivity extends Activity {
         File target = new File(dir, name);
         File part = new File(dir, name + ".part");
         File backup = new File(dir, name + ".previous");
+        if (backup.exists()) {
+            if (target.exists()) delete(backup);
+            else if (!backup.renameTo(target)) {
+                toast("Не удалось восстановить предыдущий файл " + name);
+                return;
+            }
+        }
+        part.delete();
         long total = 0;
         byte[] buffer = new byte[1 << 16];
         try (InputStream in = getContentResolver().openInputStream(uri)) {
@@ -1741,7 +1793,14 @@ public class LauncherActivity extends Activity {
             }
         }
 
-        delete(backup);
+        if (backup.exists()) {
+            if (target.exists()) delete(backup);
+            else if (!backup.renameTo(target)) {
+                part.delete();
+                toast("Не удалось восстановить предыдущий файл " + name);
+                return;
+            }
+        }
         if (target.exists() && !target.renameTo(backup)) {
             part.delete();
             toast("Не удалось сохранить предыдущий файл " + name);
@@ -1928,8 +1987,45 @@ public class LauncherActivity extends Activity {
             File backup = new File(shared, version + ".previous");
             File current = new File(shared, "current-version.txt");
             File currentTemp = new File(shared, "current-version.txt.part");
-            delete(backup);
-            delete(markerBackup);
+            boolean targetMatches = resourcesMatchInstalledBuild(target);
+            boolean markerTempMatches = false;
+            if (markerTemp.isFile() && markerTemp.length() <= 128) {
+                try (InputStream in = new FileInputStream(markerTemp)) {
+                    byte[] bytes = new byte[128];
+                    int n = in.read(bytes);
+                    markerTempMatches = n > 0 && new String(bytes, 0, n, StandardCharsets.UTF_8)
+                            .trim().equalsIgnoreCase(commit);
+                }
+            }
+            if (backup.exists()) {
+                if (target.exists() && targetMatches) {
+                    delete(backup);
+                    delete(markerBackup);
+                } else {
+                    if (target.exists()) delete(target);
+                    if (!backup.renameTo(target)) {
+                        throw new IOException("не удалось восстановить предыдущую папку ресурсов");
+                    }
+                    if (markerBackup.exists()) {
+                        delete(marker);
+                        if (!markerBackup.renameTo(marker)) {
+                            throw new IOException("не удалось восстановить метку предыдущих ресурсов");
+                        }
+                    }
+                }
+            } else if (target.exists() && !marker.exists() && markerTempMatches) {
+                if (!markerTemp.renameTo(marker)) {
+                    throw new IOException("не удалось завершить восстановление commit-метки ресурсов");
+                }
+                delete(markerBackup);
+            } else if (markerBackup.exists()) {
+                if (marker.exists()) delete(markerBackup);
+                else if (!markerBackup.renameTo(marker)) {
+                    throw new IOException("не удалось восстановить метку ресурсов");
+                }
+            }
+            delete(markerTemp);
+            delete(currentTemp);
             try (FileOutputStream markerOut = new FileOutputStream(markerTemp)) {
                 markerOut.write((commit + "\\n").getBytes(StandardCharsets.UTF_8));
             }

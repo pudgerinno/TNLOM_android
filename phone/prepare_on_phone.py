@@ -128,7 +128,7 @@ def download_official_game(entry, mc_dir):
     if not objects:
         raise RuntimeError("Официальный asset index пуст или повреждён")
 
-    needed = []
+    needed_by_hash = {}
     total = 0
     for item in objects.values():
         digest = item.get("hash", "")
@@ -136,9 +136,13 @@ def download_official_game(entry, mc_dir):
         if not (len(digest) == 40 and all(c in "0123456789abcdef" for c in digest)) or size < 0:
             raise RuntimeError("Некорректный объект в официальном asset index")
         target = mc_dir / "assets" / "objects" / digest[:2] / digest
+        previous = needed_by_hash.get(digest)
+        if previous is not None and previous[1] != size:
+            raise RuntimeError(f"Один SHA-1 в asset index имеет разные размеры: {digest}")
         if not target.is_file() or target.stat().st_size != size or sha1(target) != digest:
-            needed.append((digest, size, target))
-            total += size
+            needed_by_hash[digest] = (digest, size, target)
+    needed = list(needed_by_hash.values())
+    total = sum(size for _, size, _ in needed)
 
     # Keep room for the compiler, downloaded crates and generated resource tree.
     free = shutil.disk_usage(mc_dir if mc_dir.exists() else mc_dir.parent).free
@@ -353,20 +357,46 @@ def main():
         target = SHARED / version_id
         staging = SHARED / (version_id + ".new")
         backup = SHARED / (version_id + ".previous")
-        shutil.rmtree(staging, ignore_errors=True)
-        shutil.rmtree(backup, ignore_errors=True)
-        shutil.copytree(out, staging, copy_function=shutil.copyfile,
-                        ignore=shutil.ignore_patterns(".horizon-prepare.lock"))
-        if not (staging / "horizon-resources.json").is_file():
-            raise RuntimeError("В подготовленных ресурсах отсутствует horizon-resources.json")
         marker_dir = SHARED / ".tnlom-commits"
         marker_dir.mkdir(parents=True, exist_ok=True)
         marker = marker_dir / f"{version_id}.txt"
         marker_tmp = marker_dir / f"{version_id}.part"
         marker_backup = marker_dir / f"{version_id}.previous"
+
+        # Recover an interrupted install. Keep a backup until both the resource tree
+        # and its commit marker describe this exact Horizon commit.
+        marker_is_current = False
+        if marker.is_file() and marker.stat().st_size <= 128:
+            marker_is_current = marker.read_text(encoding="utf-8").strip() == actual_commit
+        if backup.exists():
+            if target.exists() and marker_is_current:
+                shutil.rmtree(backup, ignore_errors=True)
+                marker_backup.unlink(missing_ok=True)
+            else:
+                if target.exists():
+                    shutil.rmtree(target, ignore_errors=True)
+                backup.rename(target)
+                if marker_backup.exists():
+                    marker.unlink(missing_ok=True)
+                    marker_backup.replace(marker)
+        elif target.exists() and not marker.exists() and marker_tmp.is_file() \
+                and not staging.exists() \
+                and marker_tmp.read_text(encoding="utf-8").strip() == actual_commit:
+            # First install had no previous folder: finish its commit marker.
+            marker_tmp.replace(marker)
+            marker_backup.unlink(missing_ok=True)
+        elif marker_backup.exists():
+            if marker.exists():
+                marker_backup.unlink(missing_ok=True)
+            else:
+                marker_backup.replace(marker)
+        shutil.rmtree(staging, ignore_errors=True)
+        shutil.copytree(out, staging, copy_function=shutil.copyfile,
+                        ignore=shutil.ignore_patterns(".horizon-prepare.lock"))
+        if not (staging / "horizon-resources.json").is_file():
+            raise RuntimeError("В подготовленных ресурсах отсутствует horizon-resources.json")
         current = SHARED / "current-version.txt"
         current_tmp = SHARED / "current-version.txt.part"
-        marker_backup.unlink(missing_ok=True)
         marker_tmp.write_text(actual_commit + "\\n", encoding="utf-8")
         old_moved = False
         old_marker_moved = False
