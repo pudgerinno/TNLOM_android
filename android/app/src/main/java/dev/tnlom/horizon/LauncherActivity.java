@@ -87,12 +87,14 @@ public class LauncherActivity extends Activity {
 
     /* Two themes: background, sidebar, card, card border, button border, accent, second accent,
        banner top, banner bottom. */
-    private static final String[] THEMES = {"Обычная", "Новогодняя"};
+    private static final String[] THEMES = {"Aurora", "Новогодняя"};
     private static final int[][] COLORS = {
-        {0xFF0E1116, 0xFF141922, 0xFF1A2029, 0xFF262E3A, 0xFF2F3947, 0xFF5B8CFF, 0xFF7AA2FF, 0xFF24407A, 0xFF0E1116},
+        // Aurora: deep graphite, cool navy surfaces, mint + electric-lilac accents.
+        {0xFF080D14, 0xFF0D1520, 0xFF111E2C, 0xFF213447, 0xFF2B4358, 0xFF55E6C1, 0xFF8A8CFF, 0xFF103C47, 0xFF171B39},
+        // Winter theme remains available as an optional palette.
         {0xFF0B1410, 0xFF101C16, 0xFF15251D, 0xFF234233, 0xFF2C5240, 0xFFE5484D, 0xFFF5C451, 0xFF9B1C24, 0xFF0B2A1B},
     };
-    private static final int TEXT = 0xFFECEBF5, MUTED = 0xFF7B7B92, OK = 0xFF34D399;
+    private static final int TEXT = 0xFFF1F6FC, MUTED = 0xFF91A4B8, OK = 0xFF55E6C1;
     private static final int WARN = 0xFFFBBF24, BAD = 0xFFF87171;
 
     private final File shared = new File(Environment.getExternalStorageDirectory(), "Horizon");
@@ -343,57 +345,73 @@ public class LauncherActivity extends Activity {
         LinearLayout hero = new LinearLayout(this);
         hero.setOrientation(LinearLayout.HORIZONTAL);
         hero.setGravity(Gravity.CENTER_VERTICAL);
-        hero.setPadding(dp(22), dp(24), dp(22), dp(24));
+        hero.setPadding(dp(20), dp(22), dp(20), dp(22));
         hero.setBackground(banner());
-        hero.addView(new LogoView(this, newYear()), new LinearLayout.LayoutParams(dp(72), dp(72)));
+        hero.addView(new LogoView(this, newYear()), new LinearLayout.LayoutParams(dp(82), dp(82)));
+
         LinearLayout words = new LinearLayout(this);
         words.setOrientation(LinearLayout.VERTICAL);
         words.setPadding(dp(16), 0, 0, 0);
-        words.addView(text("MINECRAFT НА RUST", 11, 0xCCFFFFFF, true));
-        words.addView(text("Horizon", 34, 0xFFFFFFFF, true));
-        words.addView(text("Нативный клиент " + (minecraftVersion() == null ? "не выбрана" : minecraftVersion()) + " на Vulkan", 13, 0xDDFFFFFF, false));
-        hero.addView(words);
+        words.addView(text("TNLOM  /  ANDROID EDITION", 10, 0xCCFFFFFF, true));
+        words.addView(text("Horizon", 36, 0xFFFFFFFF, true));
+        words.addView(text("Minecraft  ·  Vulkan  ·  ARM64", 12, 0xDDEBFFF9, false));
+        TextView nativeTag = text("NATIVE CLIENT", 9, 0xFFFFFFFF, true);
+        nativeTag.setLetterSpacing(0.12f);
+        nativeTag.setPadding(dp(9), dp(5), dp(9), dp(5));
+        nativeTag.setBackground(shape(0x263FFFFFF, 0x55FFFFFF, 20));
+        add(words, nativeTag, LinearLayout.LayoutParams.WRAP_CONTENT, 9);
+        hero.addView(words, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
         add(content, hero, LinearLayout.LayoutParams.WRAP_CONTENT, 0);
 
         boolean allowed = hasAccess();
         String version = minecraftVersion();
         boolean ready = allowed && version != null;
+
         LinearLayout who = card();
+        who.setPadding(dp(18), dp(18), dp(18), dp(18));
         LinearLayout line = new LinearLayout(this);
         line.setGravity(Gravity.CENTER_VERTICAL);
         String shownName = nick().isEmpty() ? "Player" : nick();
-        TextView avatar = text(shownName.substring(0, 1).toUpperCase(Locale.ROOT), 20, 0xFFFFFFFF, true);
+        TextView avatar = text(shownName.substring(0, 1).toUpperCase(Locale.ROOT), 21, 0xFFFFFFFF, true);
         avatar.setGravity(Gravity.CENTER);
-        avatar.setBackground(shape(c[5], 0, 26));
-        line.addView(avatar, new LinearLayout.LayoutParams(dp(52), dp(52)));
+        avatar.setBackground(shape(c[5], 0, 20));
+        line.addView(avatar, new LinearLayout.LayoutParams(dp(54), dp(54)));
+
         LinearLayout who2 = new LinearLayout(this);
         who2.setOrientation(LinearLayout.VERTICAL);
-        who2.setPadding(dp(14), 0, 0, 0);
+        who2.setPadding(dp(14), 0, dp(4), 0);
+        who2.addView(text("ТВОЙ ПРОФИЛЬ", 10, MUTED, true));
         who2.addView(text(shownName, 18, TEXT, true));
         String server = prefs.getString("server", "");
-        who2.addView(text("Версия " + (version == null ? "не выбрана" : version) + (server.isEmpty() ? "" : " · сервер " + server), 13, MUTED, false));
-        line.addView(who2);
+        who2.addView(text("Версия " + (version == null ? "не выбрана" : version)
+                + (server.isEmpty() ? "" : "  ·  " + server), 12, MUTED, false));
+        line.addView(who2, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1));
         who.addView(line);
-        status = text(importing ? "Распаковываю..." : !allowed ? "Нужен доступ ко всем файлам"
-                : ready ? "Всё готово к запуску" : "Нет ресурсов Horizon: подготовь их на телефоне или импортируй архив",
-                13, ready && !importing ? OK : WARN, true);
-        status.setPadding(0, dp(12), 0, 0);
-        who.addView(status);
 
-        Button play = primary(content, "▶   ИГРАТЬ", v -> play(), 62);
+        String stateText = importing ? "Распаковываю ресурсы..."
+                : !allowed ? "Нужен доступ к файлам"
+                : ready ? "Всё готово к запуску"
+                : "Подготовь ресурсы Horizon или импортируй архив";
+        status = text(stateText, 12, ready && !importing ? OK : WARN, true);
+        status.setPadding(dp(11), dp(9), dp(11), dp(9));
+        status.setBackground(shape(ready && !importing ? 0x1F55E6C1 : 0x22FBBF24, 0, 12));
+        add(who, status, LinearLayout.LayoutParams.WRAP_CONTENT, 16);
+
+        Button play = primary(content, "▶   ЗАПУСТИТЬ HORIZON", v -> play(), 62);
         enable(play, ready && !importing);
 
-        if (!allowed) button(content, "Дать доступ к файлам", v -> requestAccess());
+        if (!allowed) button(content, "Разрешить доступ к файлам", v -> requestAccess());
         LinearLayout pair = new LinearLayout(this);
         Button buttons = half(pair, "Кнопки на экране",
                 v -> startActivity(new Intent(this, EditorActivity.class)));
         Button resources = half(pair, "Импорт ресурсов", v -> pickZip());
         enable(resources, allowed && !importing);
         add(content, pair, LinearLayout.LayoutParams.WRAP_CONTENT, 4);
-        Button downloadResources = primary(content, "⚙   Подготовить ресурсы на телефоне", v -> downloadResources(), 54);
+
+        Button downloadResources = primary(content, "✦   Подготовить ресурсы на телефоне", v -> downloadResources(), 54);
         enable(downloadResources, allowed && !importing);
     }
-
     private void downloadResources() {
         if (!hasAccess()) {
             requestAccess();
@@ -1422,7 +1440,7 @@ public class LauncherActivity extends Activity {
     }
 
     private GradientDrawable gradient(int radius) {
-        GradientDrawable fill = new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
+        GradientDrawable fill = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
                 new int[] {c[5], c[6]});
         fill.setCornerRadius(dp(radius));
         return fill;
@@ -1444,7 +1462,7 @@ public class LauncherActivity extends Activity {
         b.setTextColor(0xFFFFFFFF);
         b.setTypeface(Typeface.DEFAULT_BOLD);
         b.setTextSize(height > 56 ? 18 : 15);
-        b.setBackground(ripple(gradient(16), 16));
+        b.setBackground(ripple(gradient(20), 20));
         add(parent, b, dp(height), 12);
         return b;
     }
@@ -1542,9 +1560,9 @@ public class LauncherActivity extends Activity {
 
     /** The saved theme; until one is chosen, New Year in December and January, else the plain one. */
     private int themeIndex() {
-        if (prefs.contains("theme2")) return Math.min(prefs.getInt("theme2", 0), COLORS.length - 1);
-        int month = Calendar.getInstance().get(Calendar.MONTH);
-        return month == Calendar.DECEMBER || month == Calendar.JANUARY ? 1 : 0;
+        // Aurora is the stable first-run default; winter remains an explicit choice.
+        if (prefs.contains("theme2")) return Math.min(Math.max(0, prefs.getInt("theme2", 0)), COLORS.length - 1);
+        return 0;
     }
 
     private boolean newYear() {
@@ -1645,16 +1663,33 @@ public class LauncherActivity extends Activity {
             canvas.save();
             canvas.scale(scale, scale);
             paint.setStyle(Paint.Style.FILL);
-            poly(canvas, hat ? 0xFF3DBE85 : 0xFF86A5FF, 54, 26, 74.78f, 38, 54, 50, 33.22f, 38);
-            poly(canvas, hat ? 0xFF22915F : 0xFF5476E8, 54, 50, 74.78f, 38, 74.78f, 62, 54, 74);
-            poly(canvas, hat ? 0xFF176B46 : 0xFF3A55B8, 54, 50, 33.22f, 38, 33.22f, 62, 54, 74);
-            paint.setColor(hat ? 0xFFF5C451 : 0xFFFFB86B);
-            canvas.drawRoundRect(30, 79, 78, 83, 2, 2, paint);
+
+            // Three crisp facets form a horizon prism: mint top, teal left, lilac right.
+            poly(canvas, hat ? 0xFF3DBE85 : 0xFF55E6C1,
+                    54, 18, 84, 36, 54, 54, 24, 36);
+            poly(canvas, hat ? 0xFF22915F : 0xFF168F8B,
+                    24, 36, 54, 54, 54, 84, 24, 66);
+            poly(canvas, hat ? 0xFF176B46 : 0xFF5961C9,
+                    54, 54, 84, 36, 84, 66, 54, 84);
+
+            // A thin orbit line makes the mark read as "Horizon", not a generic cube.
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(3.2f);
+            paint.setStrokeCap(Paint.Cap.ROUND);
+            paint.setColor(hat ? 0xFFF5C451 : 0xFFE9FFF9);
+            path.reset();
+            path.moveTo(14, 77);
+            path.cubicTo(33, 62, 75, 62, 94, 77);
+            canvas.drawPath(path, paint);
+
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(hat ? 0xFFF5C451 : 0xFF55E6C1);
+            canvas.drawRoundRect(34, 91, 74, 95, 2, 2, paint);
             if (hat) {
-                poly(canvas, 0xFFE5484D, 40, 33, 54, 10, 68, 33);
+                poly(canvas, 0xFFE5484D, 40, 28, 54, 7, 68, 28);
                 paint.setColor(0xFFFFFFFF);
-                canvas.drawRoundRect(37, 30, 71, 36, 3, 3, paint);
-                canvas.drawCircle(54, 9, 4.5f, paint);
+                canvas.drawRoundRect(37, 25, 71, 31, 3, 3, paint);
+                canvas.drawCircle(54, 6, 4.5f, paint);
             }
             canvas.restore();
         }
@@ -1691,8 +1726,8 @@ public class LauncherActivity extends Activity {
     private LinearLayout card() {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setPadding(dp(16), dp(16), dp(16), dp(16));
-        card.setBackground(shape(c[2], c[3], 18));
+        card.setPadding(dp(18), dp(18), dp(18), dp(18));
+        card.setBackground(shape(c[2], c[3], 22));
         add(content, card, LinearLayout.LayoutParams.WRAP_CONTENT, 12);
         return card;
     }
