@@ -43,18 +43,39 @@ final class KeyboardButton {
         } catch (IOException | RuntimeException e) {
             // The defaults stand.
         }
+        if (!Float.isFinite(value[0]) || !Float.isFinite(value[1]) || !Float.isFinite(value[2])) {
+            value = new float[] {1, 0.95f, 0.1f};
+        }
+        value[0] = value[0] == 0 ? 0 : 1;
         value[1] = Math.max(0.03f, Math.min(0.97f, value[1]));
         value[2] = Math.max(0.05f, Math.min(0.95f, value[2]));
         return value;
     }
 
     private static void write(Context context, float[] value) {
-        try (FileOutputStream out = new FileOutputStream(file(context))) {
+        File target = file(context);
+        File temp = new File(context.getFilesDir(), "keyboard_button.txt.part");
+        File backup = new File(context.getFilesDir(), "keyboard_button.txt.previous");
+        backup.delete();
+        try (FileOutputStream out = new FileOutputStream(temp)) {
             out.write(String.format(java.util.Locale.ROOT, "%d %.4f %.4f", (int) value[0], value[1], value[2])
                     .getBytes(StandardCharsets.UTF_8));
+            out.getFD().sync();
         } catch (IOException e) {
-            // The place is then not remembered.
+            temp.delete();
+            return;
         }
+        boolean hadFile = target.exists();
+        if (hadFile && !target.renameTo(backup)) {
+            temp.delete();
+            return;
+        }
+        if (!temp.renameTo(target)) {
+            if (hadFile && backup.exists()) backup.renameTo(target);
+            temp.delete();
+            return;
+        }
+        backup.delete();
     }
 
     static boolean visible(Context context) {

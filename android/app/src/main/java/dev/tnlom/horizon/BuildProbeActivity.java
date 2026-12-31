@@ -1,5 +1,6 @@
 package dev.tnlom.horizon;
 
+import android.Manifest;
 import android.app.Activity;
 import android.content.Intent;
 import android.net.Uri;
@@ -10,6 +11,7 @@ import android.graphics.Typeface;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.content.pm.PackageManager;
 import android.provider.Settings;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -184,8 +186,23 @@ public class BuildProbeActivity extends Activity {
         if (working) return;
         if (Build.VERSION.SDK_INT >= 30 && !Environment.isExternalStorageManager()) {
             log("Нужен доступ ко всем файлам, чтобы сохранить ресурсы в /sdcard/Horizon. Разреши доступ и повтори.");
-            startActivity(new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
-                    Uri.parse("package:" + getPackageName())));
+            try {
+                startActivity(new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                        Uri.parse("package:" + getPackageName())));
+            } catch (RuntimeException e) {
+                try {
+                    startActivity(new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION));
+                } catch (RuntimeException fallback) {
+                    log("Не удалось открыть настройки доступа: " + fallback.getMessage());
+                }
+            }
+            return;
+        }
+        if (Build.VERSION.SDK_INT < 30
+                && checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                        != PackageManager.PERMISSION_GRANTED) {
+            log("Нужен доступ к общему хранилищу. Разреши его и повтори подготовку.");
+            requestPermissions(new String[] {Manifest.permission.WRITE_EXTERNAL_STORAGE}, 4109);
             return;
         }
         working = true;
