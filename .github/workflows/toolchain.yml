@@ -108,14 +108,20 @@ jobs:
           test -x usr/bin/python3
           test -x usr/bin/git
           test -d usr/libexec/git-core
-          test -n "$(find usr -name 'libtermux-exec-ld-preload.so' -print -quit)"
+          test -e usr/lib/libtermux-exec.so
+          test -e usr/lib/libtermux-exec-linker-ld-preload.so
           test -x usr/lib/jvm/java-25-openjdk/bin/java
           test -x usr/lib/jvm/java-25-openjdk/bin/javac
-          echo "== toolchain executables"
-          usr/bin/rustc --version || true
-          usr/bin/cargo --version || true
+          test -s usr/lib/jvm/java-25-openjdk/lib/modules
+          test -s usr/etc/tls/cert.pem
+          test -d usr/etc/tls/certs/java
+          echo "== ARM64 toolchain ELF headers"
+          readelf -h usr/bin/rustc | grep -q 'Machine:.*AArch64'
+          readelf -h usr/bin/cargo | grep -q 'Machine:.*AArch64'
+          readelf -h usr/bin/python3 | grep -q 'Machine:.*AArch64'
+          readelf -h usr/lib/jvm/java-25-openjdk/bin/java | grep -q 'Machine:.*AArch64'
           echo "== packaged Python, Git and Java 25"
-          ls -l usr/bin/python3 usr/bin/git
+          ls -l usr/bin/python3 usr/bin/git usr/lib/libtermux-exec.so
           ls -l usr/lib/jvm/java-25-openjdk/bin/java usr/lib/jvm/java-25-openjdk/bin/javac
           du -sh usr
           tar czf /tmp/toolchain-aarch64.tar.gz usr
