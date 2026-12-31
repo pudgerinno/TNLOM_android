@@ -20,7 +20,7 @@ import time
 import urllib.error
 import urllib.request
 import zipfile
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -123,6 +123,130 @@ def fetch(url, path, digest, expected_size=None, max_bytes=3 << 30):
             )
             time.sleep(delay)
 
+class AssetDownloader:
+    """Reuse one verified HTTPS connection per worker for Mojang's small asset files."""
+
+    HOST = "resources.download.minecraft.net"
+    RETRYABLE_STATUS = (408, 425, 429, 500, 502, 503, 504)
+
+    def __init__(self, on_bytes=None):
+        self._local = threading.local()
+        self._on_bytes = on_bytes
+
+    def _connection(self):
+        connection = getattr(self._local, "connection", None)
+        if connection is None:
+            connection = http.client.HTTPSConnection(
+                self.HOST,
+                timeout=120,
+                context=ssl.create_default_context(),
+            )
+            self._local.connection = connection
+        return connection
+
+    def fetch(self, digest, expected_size, path, max_bytes=3 << 30):
+        """Fetch one content-addressed asset; keep TLS alive between requests on this worker."""
+        path = Path(path)
+        if not isinstance(digest, str) or len(digest) != 40 or any(
+                c not in "0123456789abcdef" for c in digest.lower()):
+            raise RuntimeError("Некорректная SHA-1 контрольная сумма asset.")
+        digest = digest.lower()
+        expected_size = int(expected_size)
+        if expected_size < 0 or expected_size > max_bytes:
+            raise RuntimeError(f"Некорректный или слишком большой размер asset: {expected_size}")
+
+        if path.is_file() and path.stat().st_size == expected_size:
+            try:
+                if sha1(path) == digest:
+                    return
+            except OSError:
+                # A concurrent verified replace may have changed the path during the check.
+                pass
+
+        path.parent.mkdir(parents=True, exist_ok=True)
+        url_path = f"/{digest[:2]}/{digest}"
+        url = f"https://{self.HOST}{url_path}"
+        for attempt in range(1, 6):
+            connection = self._connection()
+            fd, temp_name = tempfile.mkstemp(
+                prefix=f".{path.name}.", suffix=".part", dir=str(path.parent)
+            )
+            part = Path(temp_name)
+            got = 0
+            hasher = hashlib.sha1()
+            try:
+                with os.fdopen(fd, "wb") as output:
+                    connection.request(
+                        "GET",
+                        url_path,
+                        headers={
+                            "User-Agent": "TNLOM-Android",
+                            "Accept-Encoding": "identity",
+                            "Connection": "keep-alive",
+                        },
+                    )
+                    response = connection.getresponse()
+                    if response.status != 200:
+                        status = response.status
+                        reason = response.reason
+                        headers = response.headers
+                        response.read(4096)
+                        response.close()
+                        raise urllib.error.HTTPError(url, status, reason, headers, None)
+
+                    length = response.getheader("Content-Length")
+                    if length and int(length) > max_bytes:
+                        response.close()
+                        raise RuntimeError(f"Сервер объявил слишком большой asset: {length} байт")
+                    while True:
+                        block = response.read(1 << 16)
+                        if not block:
+                            break
+                        got += len(block)
+                        if got > max_bytes or got > expected_size:
+                            response.close()
+                            raise RuntimeError("Загрузка asset превысила ожидаемый размер.")
+                        output.write(block)
+                        hasher.update(block)
+                        if self._on_bytes is not None:
+                            self._on_bytes(len(block))
+                    response.close()
+
+                if got != expected_size:
+                    raise RuntimeError(
+                        f"Размер asset {got} не совпал с ожидаемым {expected_size}."
+                    )
+                actual_digest = hasher.hexdigest()
+                if actual_digest != digest:
+                    raise RuntimeError(
+                        f"SHA-1 asset не совпал: ожидался {digest}, получен {actual_digest}"
+                    )
+                os.replace(part, path)
+                return
+            except Exception as error:
+                part.unlink(missing_ok=True)
+                try:
+                    connection.close()
+                finally:
+                    self._local.connection = None
+                if isinstance(error, urllib.error.HTTPError):
+                    retryable = error.code in self.RETRYABLE_STATUS
+                else:
+                    retryable = isinstance(error, (
+                        urllib.error.URLError, TimeoutError, ConnectionError,
+                        ssl.SSLError, http.client.HTTPException,
+                    ))
+                if not retryable or attempt == 5:
+                    raise
+                delay = min(2 ** (attempt - 1), 16)
+                print(
+                    f"Временный сбой Mojang CDN ({type(error).__name__}); "
+                    f"повтор {attempt + 1}/5 через {delay} с.",
+                    flush=True,
+                )
+                time.sleep(delay)
+
+
 def minecraft_dirs(supplied_path=None):
     if supplied_path:
         return [Path(supplied_path)]
@@ -202,37 +326,72 @@ def download_official_game(entry, mc_dir):
     print(f"Загружаю официальные игровые assets Mojang: {len(needed)} файлов, около {total // (1 << 20)} МБ")
     done = 0
     done_bytes = 0
+    network_bytes = 0
+    last_report_network_bytes = 0
     started = time.monotonic()
+    last_report = started
     progress_lock = threading.Lock()
+
+    def report_network_bytes(amount):
+        nonlocal network_bytes
+        with progress_lock:
+            network_bytes += amount
+
+    def emit_progress(force=False):
+        nonlocal last_report, last_report_network_bytes
+        with progress_lock:
+            now = time.monotonic()
+            if not force and now - last_report < 2.0:
+                return
+            elapsed = max(now - started, 0.001)
+            interval = max(now - last_report, 0.001)
+            interval_bytes = network_bytes - last_report_network_bytes
+            average_speed = network_bytes / elapsed
+            current_speed = interval_bytes / interval
+            remaining = max(total - done_bytes, 0) / average_speed if average_speed > 0 else 0
+            eta = int(remaining)
+            phase = "идёт передача" if interval_bytes else "ожидание ответа CDN"
+            print(
+                f"Assets: {done}/{len(needed)}; "
+                f"{done_bytes / (1 << 20):.0f}/{total / (1 << 20):.0f} МБ проверено; "
+                f"скорость сейчас {current_speed / (1 << 20):.1f} МБ/с "
+                f"(средняя {average_speed / (1 << 20):.1f}); "
+                f"осталось ~{eta // 60}м {eta % 60}с; {phase}",
+                flush=True,
+            )
+            last_report = now
+            last_report_network_bytes = network_bytes
+
+    downloader = AssetDownloader(on_bytes=report_network_bytes)
 
     def get_object(item):
         digest, size, target = item
-        fetch(f"https://resources.download.minecraft.net/{digest[:2]}/{digest}", target, digest, size)
-        if target.stat().st_size != size:
-            raise RuntimeError(f"Размер asset {digest} не совпал с Mojang manifest")
+        downloader.fetch(digest, size, target)
         return size
 
-    # Four connections are faster on typical mobile networks; each request retries
-    # transient TLS/connection failures, so one short outage does not abort preparation.
-    workers = 4
+    # Persistent TLS connections avoid a full HTTPS handshake for every small object.
+    # Eight workers usually saturate mobile/Wi-Fi links without opening thousands of sockets.
+    workers = min(8, max(4, os.cpu_count() or 4))
+    print(
+        f"Скачивание через {workers} параллельных HTTPS-каналов "
+        "с повторным использованием TLS-соединений.",
+        flush=True,
+    )
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        futures = [pool.submit(get_object, item) for item in needed]
-        for future in as_completed(futures):
-            completed_bytes = future.result()
-            with progress_lock:
-                done += 1
-                done_bytes += completed_bytes
-                if done % 50 == 0 or done == len(needed):
-                    elapsed = max(time.monotonic() - started, 0.001)
-                    speed = done_bytes / elapsed
-                    remaining = (total - done_bytes) / speed if speed > 0 else 0
-                    eta = int(remaining)
-                    print(
-                        f"Assets: {done}/{len(needed)}; "
-                        f"{done_bytes / (1 << 20):.0f}/{total / (1 << 20):.0f} МБ; "
-                        f"{speed / (1 << 20):.1f} МБ/с; осталось ~{eta // 60}м {eta % 60}с",
-                        flush=True,
-                    )
+        pending = {pool.submit(get_object, item) for item in needed}
+        while pending:
+            completed, pending = wait(
+                pending, timeout=2.0, return_when=FIRST_COMPLETED
+            )
+            for future in completed:
+                completed_bytes = future.result()
+                with progress_lock:
+                    done += 1
+                    done_bytes += completed_bytes
+                    checkpoint = done % 25 == 0 or done == len(needed)
+                emit_progress(force=checkpoint)
+            if not completed:
+                emit_progress(force=True)
 
     print(f"Официальные игровые данные Minecraft {version} готовы: {mc_dir}")
 
