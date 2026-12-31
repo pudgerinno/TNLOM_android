@@ -151,8 +151,18 @@ jobs:
           gh release download jre25 -R MDTCopper/android-openjdk -D jre-dl
           mkdir jre
           tar -xJf jre-dl/universal.tar.xz -C jre
-          bin=$(ls jre-dl/bin-*arm64*.tar.xz jre-dl/bin-*aarch64*.tar.xz 2>/dev/null | head -1)
-          test -n "$bin"
+          # Locate the ARM64-specific archive without relying on `ls` globs.
+          # With `set -euo pipefail`, an unmatched glob makes `ls` exit 2.
+          mapfile -t arm64_archives < <(find jre-dl -maxdepth 1 -type f \
+            \( -iname '*arm64*.tar.xz' -o -iname '*aarch64*.tar.xz' \) -print | sort)
+          if [ ${#arm64_archives[@]} -eq 0 ]; then
+            echo "::error::No ARM64 JRE archive found in release jre25"
+            echo "Downloaded release assets:"
+            find jre-dl -maxdepth 1 -type f -printf '%f\n' | sort
+            exit 1
+          fi
+          bin="${arm64_archives[0]}"
+          echo "Using ARM64 JRE archive: $(basename "$bin")"
           tar -xJf "$bin" -C jre
           test -n "$(find jre -name libjli.so)"
           mkdir -p android/app/src/main/assets android/app/src/main/jniLibs/arm64-v8a
