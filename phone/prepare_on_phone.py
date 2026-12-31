@@ -29,6 +29,7 @@ REPO = "https://github.com/horizon-rust/horizon"
 WORK = Path.home() / "horizon-phone"
 SRC = WORK / "horizon"
 SHARED = Path("/sdcard/Horizon")
+PREPARE_BIN = None
 
 
 def run(*cmd, **kw):
@@ -186,13 +187,16 @@ def download_official_game(entry, mc_dir):
         if target.stat().st_size != size:
             raise RuntimeError(f"Размер asset {digest} не совпал с Mojang manifest")
 
-    with ThreadPoolExecutor(max_workers=2) as pool:
+    # Four connections are faster on typical mobile networks; each request retries
+    # transient TLS/connection failures, so one short outage does not abort preparation.
+    workers = 4
+    with ThreadPoolExecutor(max_workers=workers) as pool:
         futures = [pool.submit(get_object, item) for item in needed]
         for future in as_completed(futures):
             future.result()
             with progress_lock:
                 done += 1
-                if done % 250 == 0 or done == len(needed):
+                if done % 100 == 0 or done == len(needed):
                     print(f"Assets: {done}/{len(needed)}")
 
     print(f"Официальные игровые данные Minecraft {version} готовы: {mc_dir}")
@@ -304,7 +308,8 @@ def prepare_candidate(version_entry, mc_dirs, libraries, env):
 
     out = WORK / "prepared" / version_id
     shutil.rmtree(out, ignore_errors=True)
-    run(SRC / "target/release/horizon-prepare", "--prepare", "--root", SRC,
+    executable = PREPARE_BIN or (SRC / "target/release/horizon-prepare")
+    run(executable, "--prepare", "--root", SRC,
         "--minecraft-dir", mc_dir, "--version-json", version_json,
         "--client-jar", mc_dir / "versions" / version_id / f"{version_id}.jar",
         "--libraries-dir", libraries, "--assets-dir", mc_dir / "assets",
@@ -400,8 +405,15 @@ def main():
         env["GIT_SSL_CAINFO"] = str(ca_bundle)
         env["CARGO_HTTP_CAINFO"] = str(ca_bundle)
     try:
-        print("Собираю horizon-prepare; это может занять заметное время и место на диске.")
-        run("cargo", "build", "--release", "-p", "horizon-prepare", cwd=SRC, env=env)
+        global PREPARE_BIN
+        bundled_preparer = os.environ.get("TNLOM_HORIZON_PREPARE", "").strip()
+        if bundled_preparer and Path(bundled_preparer).is_file():
+            PREPARE_BIN = Path(bundled_preparer)
+            print(f"Использую заранее собранный horizon-prepare: {PREPARE_BIN}")
+        else:
+            print("Собираю horizon-prepare из исходников; это может занять время и место на диске.")
+            run("cargo", "build", "--release", "-p", "horizon-prepare", cwd=SRC, env=env)
+            PREPARE_BIN = SRC / "target/release/horizon-prepare"
         libraries = WORK / "libraries"
         selected = None
         version_json = WORK / f"{locked_version}.json"
