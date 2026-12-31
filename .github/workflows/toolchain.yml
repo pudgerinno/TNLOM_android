@@ -77,7 +77,8 @@ jobs:
           done
           # The alternatives link is generated at install time, not always stored in the .deb.
           if [ ! -x usr/bin/python3 ]; then
-            for candidate in usr/bin/python3.[0-9]*; do
+            for candidate in usr/bin/python3.*; do
+              [[ "$candidate" =~ ^usr/bin/python3\\.[0-9]+$ ]] || continue
               if [ -x "$candidate" ]; then
                 ln -s "$(basename "$candidate")" usr/bin/python3
                 break
@@ -107,7 +108,7 @@ jobs:
           test -x usr/bin/python3
           test -x usr/bin/git
           test -d usr/libexec/git-core
-          test -n "$(find usr -type f -name 'libtermux-exec-ld-preload.so' -print -quit)"
+          test -n "$(find usr -name 'libtermux-exec-ld-preload.so' -print -quit)"
           test -x usr/lib/jvm/java-25-openjdk/bin/java
           test -x usr/lib/jvm/java-25-openjdk/bin/javac
           echo "== toolchain executables"
