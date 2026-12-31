@@ -10,6 +10,7 @@ import json
 import os
 import shutil
 import subprocess
+import tarfile
 import sys
 import threading
 import urllib.request
@@ -193,6 +194,57 @@ def resolve_horizon_ref(horizon_ref):
         raise RuntimeError(f"В теге {horizon_ref} не найден hash коммита Horizon")
     return commit_ref
 
+def download_horizon_source(commit_ref):
+    """Fetch an immutable GitHub source archive; do not execute Git on Android."""
+    if not (7 <= len(commit_ref) <= 40 and all(c in "0123456789abcdefABCDEF" for c in commit_ref)):
+        raise RuntimeError("Для загрузки Horizon нужен hash коммита.")
+    api_url = f"https://api.github.com/repos/horizon-rust/horizon/commits/{commit_ref}"
+    request = urllib.request.Request(api_url, headers={"User-Agent": "TNLOM-Android"})
+    with urllib.request.urlopen(request, timeout=45) as response:
+        commit_data = json.load(response)
+    full_commit = commit_data.get("sha", "")
+    if len(full_commit) != 40 or not full_commit.startswith(commit_ref.lower()):
+        raise RuntimeError("GitHub вернул неожиданный commit Horizon.")
+    archive_url = f"https://codeload.github.com/horizon-rust/horizon/tar.gz/{full_commit}"
+    archive_path = WORK / "horizon-source.tar.gz.part"
+    extract_root = WORK / "horizon-source-extract"
+    shutil.rmtree(extract_root, ignore_errors=True)
+    archive_path.unlink(missing_ok=True)
+    request = urllib.request.Request(archive_url, headers={"User-Agent": "TNLOM-Android"})
+    total = 0
+    with urllib.request.urlopen(request, timeout=90) as response:
+        final_url = urlparse(response.geturl())
+        if final_url.scheme != "https" or final_url.hostname != "codeload.github.com":
+            raise RuntimeError("Источник архива Horizon не прошёл проверку HTTPS-хоста.")
+        with archive_path.open("wb") as out:
+            while True:
+                block = response.read(1 << 20)
+                if not block:
+                    break
+                total += len(block)
+                if total > (1 << 30):
+                    raise RuntimeError("Архив исходников Horizon превышает лимит 1 ГБ.")
+                out.write(block)
+    print(f"Исходники Horizon скачаны: {total // (1 << 20)} МБ; commit={full_commit}")
+    extract_root.mkdir(parents=True, exist_ok=True)
+    try:
+        with tarfile.open(archive_path, "r:gz") as archive:
+            members = archive.getmembers()
+            roots = {m.name.split("/", 1)[0] for m in members if m.name and m.name != "."}
+            if len(roots) != 1:
+                raise RuntimeError("Архив Horizon имеет неожиданную структуру.")
+            archive.extractall(extract_root, members=members, filter="data")
+        extracted = extract_root / next(iter(roots))
+        if not (extracted / "crates/horizon-prepare/src/lib.rs").is_file() \\
+                or not (extracted / "research-lock.json").is_file():
+            raise RuntimeError("В архиве отсутствуют обязательные файлы Horizon.")
+        shutil.rmtree(SRC, ignore_errors=True)
+        extracted.rename(SRC)
+    finally:
+        archive_path.unlink(missing_ok=True)
+        shutil.rmtree(extract_root, ignore_errors=True)
+    return full_commit
+
 
 def prepare_candidate(version_entry, mc_dirs, libraries, env):
     version_id = version_entry["id"]
@@ -267,14 +319,10 @@ def main():
         sys.exit("Официальный Mojang manifest не содержит release-версий.")
 
     commit_ref = resolve_horizon_ref(args.horizon_ref)
-    if not (SRC / ".git").is_dir():
-        shutil.rmtree(SRC, ignore_errors=True)
-        run("git", "clone", "--filter=blob:none", REPO, SRC)
-        run("git", "-C", SRC, "checkout", "--force", "--detach", commit_ref)
-    else:
-        run("git", "-C", SRC, "fetch", "--depth=1", "origin", commit_ref)
-        run("git", "-C", SRC, "checkout", "--force", "--detach", "FETCH_HEAD")
-    actual_commit = subprocess.check_output(["git", "-C", str(SRC), "rev-parse", "HEAD"], text=True).strip()
+    # Android denies direct execve() of some app-private Termux binaries on certain
+    # devices. The source archive is pinned to the exact Git commit, so no Git process
+    # is needed to fetch or verify the source tree.
+    actual_commit = download_horizon_source(commit_ref)
     print("Horizon:", args.horizon_ref or "latest", actual_commit)
 
     # На Android блокировка файлов в std может быть не реализована: тогда работаем без неё.
