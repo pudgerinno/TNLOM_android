@@ -6,13 +6,17 @@ locked client and assets from Mojang. Nothing is published or redistributed by t
 """
 import argparse
 import hashlib
+import http.client
 import json
 import os
 import shutil
+import ssl
 import subprocess
 import tarfile
 import sys
 import threading
+import time
+import urllib.error
 import urllib.request
 import zipfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -53,29 +57,47 @@ def fetch(url, path, digest, expected_size=None, max_bytes=3 << 30):
         return
     path.parent.mkdir(parents=True, exist_ok=True)
     part = path.with_name(path.name + ".part")
-    part.unlink(missing_ok=True)
-    got = 0
-    try:
-        with urllib.request.urlopen(url, timeout=120) as response, part.open("wb") as output:
-            length = response.headers.get("Content-Length")
-            if length and int(length) > max_bytes:
-                raise RuntimeError(f"Сервер объявил слишком большой файл: {length} байт")
-            while True:
-                block = response.read(1 << 20)
-                if not block:
-                    break
-                got += len(block)
-                if got > max_bytes or (expected_size is not None and got > int(expected_size)):
-                    raise RuntimeError("Загрузка превысила ожидаемый размер.")
-                output.write(block)
-        if expected_size is not None and got != int(expected_size):
-            raise RuntimeError(f"Размер файла {got} не совпал с ожидаемым {expected_size}.")
-        if sha1(part) != digest:
-            raise RuntimeError(f"Не сошлась контрольная сумма: {url}")
-        part.replace(path)
-    except Exception:
+    max_attempts = 5
+    for attempt in range(1, max_attempts + 1):
         part.unlink(missing_ok=True)
-        raise
+        got = 0
+        try:
+            with urllib.request.urlopen(url, timeout=120) as response, part.open("wb") as output:
+                length = response.headers.get("Content-Length")
+                if length and int(length) > max_bytes:
+                    raise RuntimeError(f"Сервер объявил слишком большой файл: {length} байт")
+                while True:
+                    block = response.read(1 << 20)
+                    if not block:
+                        break
+                    got += len(block)
+                    if got > max_bytes or (expected_size is not None and got > int(expected_size)):
+                        raise RuntimeError("Загрузка превысила ожидаемый размер.")
+                    output.write(block)
+            if expected_size is not None and got != int(expected_size):
+                raise RuntimeError(f"Размер файла {got} не совпал с ожидаемым {expected_size}.")
+            if sha1(part) != digest:
+                raise RuntimeError(f"Не сошлась контрольная сумма: {url}")
+            part.replace(path)
+            return
+        except Exception as error:
+            part.unlink(missing_ok=True)
+            if isinstance(error, urllib.error.HTTPError):
+                retryable = error.code in (408, 425, 429, 500, 502, 503, 504)
+            else:
+                retryable = isinstance(error, (
+                    urllib.error.URLError, TimeoutError, ConnectionError,
+                    ssl.SSLError, http.client.HTTPException,
+                ))
+            if not retryable or attempt == max_attempts:
+                raise
+            delay = min(2 ** (attempt - 1), 16)
+            print(
+                f"Временный сбой HTTPS ({type(error).__name__}); "
+                f"повтор загрузки {attempt + 1}/{max_attempts} через {delay} с.",
+                flush=True,
+            )
+            time.sleep(delay)
 
 
 def minecraft_dirs(supplied_path=None):
@@ -164,7 +186,7 @@ def download_official_game(entry, mc_dir):
         if target.stat().st_size != size:
             raise RuntimeError(f"Размер asset {digest} не совпал с Mojang manifest")
 
-    with ThreadPoolExecutor(max_workers=4) as pool:
+    with ThreadPoolExecutor(max_workers=2) as pool:
         futures = [pool.submit(get_object, item) for item in needed]
         for future in as_completed(futures):
             future.result()
