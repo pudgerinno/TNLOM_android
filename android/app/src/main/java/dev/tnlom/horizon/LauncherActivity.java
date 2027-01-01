@@ -87,15 +87,17 @@ public class LauncherActivity extends Activity {
 
     /* Two themes: background, sidebar, card, card border, button border, accent, second accent,
        banner top, banner bottom. */
-    private static final String[] THEMES = {"Aurora", "Новогодняя"};
+    private static final String[] THEMES = {"Aurora", "Зимняя"};
     private static final int[][] COLORS = {
-        // Aurora: deep graphite, cool navy surfaces, mint + electric-lilac accents.
-        {0xFF080D14, 0xFF0D1520, 0xFF111E2C, 0xFF213447, 0xFF2B4358, 0xFF55E6C1, 0xFF8A8CFF, 0xFF103C47, 0xFF171B39},
-        // Winter theme remains available as an optional palette.
-        {0xFF0B1410, 0xFF101C16, 0xFF15251D, 0xFF234233, 0xFF2C5240, 0xFFE5484D, 0xFFF5C451, 0xFF9B1C24, 0xFF0B2A1B},
+        // Aurora: ink-black canvas, layered midnight panels, cyan glass and violet light.
+        {0xFF070B14, 0xFF0C1321, 0xFF111C2D, 0xFF263750, 0xFF344A65,
+                0xFF55E5CF, 0xFF8D82FF, 0xFF0D3443, 0xFF201A43},
+        // A restrained winter palette; it uses the same component system.
+        {0xFF080F12, 0xFF101B20, 0xFF14252C, 0xFF29404A, 0xFF365361,
+                0xFF55D8C8, 0xFFFFC46B, 0xFF123C49, 0xFF2A2645},
     };
-    private static final int TEXT = 0xFFF1F6FC, MUTED = 0xFF91A4B8, OK = 0xFF55E6C1;
-    private static final int WARN = 0xFFFBBF24, BAD = 0xFFF87171;
+    private static final int TEXT = 0xFFF4F7FF, MUTED = 0xFF9BAAC2, OK = 0xFF58E6C6;
+    private static final int WARN = 0xFFFFC46B, BAD = 0xFFFF7185;
 
     private final File shared = new File(Environment.getExternalStorageDirectory(), "Horizon");
 
@@ -247,7 +249,8 @@ public class LauncherActivity extends Activity {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(wide ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
         root.setFitsSystemWindows(true);
-        root.setBackgroundColor(c[0]);
+        root.setBackground(new GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                new int[] {c[0], c[1], c[0]}));
 
         nav = new LinearLayout(this);
         nav.setOrientation(wide ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
@@ -257,7 +260,7 @@ public class LauncherActivity extends Activity {
 
         content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
-        content.setPadding(dp(18), dp(18), dp(18), dp(28));
+        content.setPadding(dp(20), dp(22), dp(20), dp(32));
         scroll = new ScrollView(this);
         scroll.setVerticalScrollBarEnabled(false);
         scroll.addView(content);
@@ -320,10 +323,12 @@ public class LauncherActivity extends Activity {
             item.setOrientation(LinearLayout.VERTICAL);
             item.setGravity(Gravity.CENTER_HORIZONTAL);
             item.setPadding(0, dp(4), 0, dp(4));
-            item.setBackground(ripple(null, 14));
+            int navFill = target == lit ? (c[5] & 0x00FFFFFF) | 0x22000000 : 0x00000000;
+            int navStroke = target == lit ? (c[5] & 0x00FFFFFF) | 0x55000000 : 0x00000000;
+            item.setBackground(ripple(target == lit ? shape(navFill, navStroke, 18) : null, 18));
             NavIcon icon = new NavIcon(this, tab[1], target == lit, c[5]);
-            item.addView(icon, new LinearLayout.LayoutParams(dp(56), dp(30)));
-            TextView label = text(names[tab[1]], 11, target == lit ? TEXT : MUTED, target == lit);
+            item.addView(icon, new LinearLayout.LayoutParams(dp(54), dp(30)));
+            TextView label = text(names[tab[1]], 11, target == lit ? c[5] : MUTED, target == lit);
             label.setGravity(Gravity.CENTER);
             label.setSingleLine(true);
             item.addView(label);
@@ -356,7 +361,8 @@ public class LauncherActivity extends Activity {
         hero.setGravity(Gravity.CENTER_VERTICAL);
         hero.setPadding(dp(20), dp(22), dp(20), dp(22));
         hero.setBackground(banner());
-        hero.addView(new LogoView(this, newYear()), new LinearLayout.LayoutParams(dp(82), dp(82)));
+        hero.setElevation(dp(3));
+        hero.addView(new LogoView(this, newYear()), new LinearLayout.LayoutParams(dp(86), dp(86)));
 
         LinearLayout words = new LinearLayout(this);
         words.setOrientation(LinearLayout.VERTICAL);
@@ -1580,14 +1586,24 @@ public class LauncherActivity extends Activity {
     }
 
     private void title(String value, String subtitle) {
-        add(content, text(value, 28, TEXT, true), LinearLayout.LayoutParams.WRAP_CONTENT, 2);
+        LinearLayout heading = new LinearLayout(this);
+        heading.setGravity(Gravity.CENTER_VERTICAL);
+        View marker = new View(this);
+        marker.setBackground(shape(c[5], 0, 4));
+        LinearLayout.LayoutParams markerParams = new LinearLayout.LayoutParams(dp(4), dp(27));
+        markerParams.rightMargin = dp(12);
+        heading.addView(marker, markerParams);
+        TextView headingText = text(value, 26, TEXT, true);
+        headingText.setLetterSpacing(-0.02f);
+        heading.addView(headingText);
+        add(content, heading, LinearLayout.LayoutParams.WRAP_CONTENT, 2);
         if (!subtitle.isEmpty()) {
             TextView sub = text(subtitle, 13, MUTED, false);
-            sub.setLineSpacing(0, 1.15f);
-            add(content, sub, LinearLayout.LayoutParams.WRAP_CONTENT, 4);
+            sub.setLineSpacing(0, 1.16f);
+            add(content, sub, LinearLayout.LayoutParams.WRAP_CONTENT, 7);
         }
         View space = new View(this);
-        content.addView(space, new LinearLayout.LayoutParams(1, dp(10)));
+        content.addView(space, new LinearLayout.LayoutParams(1, dp(12)));
     }
 
     private void title(String value) {
@@ -1596,8 +1612,8 @@ public class LauncherActivity extends Activity {
 
     /** A small muted heading above a group. */
     private void section(String value) {
-        TextView view = text(value.toUpperCase(Locale.ROOT), 11, MUTED, true);
-        view.setLetterSpacing(0.1f);
+        TextView view = text(value.toUpperCase(Locale.ROOT), 11, c[6], true);
+        view.setLetterSpacing(0.12f);
         add(content, view, LinearLayout.LayoutParams.WRAP_CONTENT, 22);
     }
 
@@ -1627,7 +1643,8 @@ public class LauncherActivity extends Activity {
     }
 
     private Drawable ripple(Drawable fill, int radius) {
-        return new RippleDrawable(ColorStateList.valueOf(0x33FFFFFF), fill, shape(0xFFFFFFFF, 0, radius));
+        return new RippleDrawable(ColorStateList.valueOf((c[5] & 0x00FFFFFF) | 0x33000000),
+                fill, shape(0xFFFFFFFF, 0, radius));
     }
 
     private GradientDrawable gradient(int radius) {
@@ -1670,7 +1687,7 @@ public class LauncherActivity extends Activity {
     private Button half(LinearLayout row, String value, View.OnClickListener action) {
         Button b = flat(value, action);
         b.setTextColor(TEXT);
-        b.setBackground(ripple(shape(c[2], c[4], 14), 14));
+        b.setBackground(ripple(shape(c[2], c[4], 16), 16));
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, dp(50), 1);
         params.setMargins(dp(3), dp(8), dp(3), 0);
         row.addView(b, params);
@@ -1687,7 +1704,7 @@ public class LauncherActivity extends Activity {
         b.setMinimumHeight(0);
         b.setPadding(0, 0, 0, 0);
         b.setBackground(ripple(shape(c[0], c[4], 10), 10));
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(dp(40), dp(34));
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(dp(42), dp(36));
         params.leftMargin = dp(6);
         b.setLayoutParams(params);
         return b;
@@ -1828,61 +1845,24 @@ public class LauncherActivity extends Activity {
         }
     }
 
-    /** The app's logo: a cube standing on the horizon; with a Santa hat in the New Year theme. */
+    /** The home-screen mark reuses the same artwork as the adaptive launcher icon. */
     private static final class LogoView extends View {
-        private final boolean hat;
-        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Path path = new Path();
+        private final Bitmap mark;
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
 
-        LogoView(Context context, boolean hat) {
+        LogoView(Context context, boolean winter) {
             super(context);
-            this.hat = hat;
-        }
-
-        private void poly(Canvas canvas, int color, float... xy) {
-            path.reset();
-            path.moveTo(xy[0], xy[1]);
-            for (int i = 2; i < xy.length; i += 2) path.lineTo(xy[i], xy[i + 1]);
-            path.close();
-            paint.setColor(color);
-            canvas.drawPath(path, paint);
+            mark = BitmapFactory.decodeResource(context.getResources(), R.drawable.horizon_brand);
         }
 
         @Override
         protected void onDraw(Canvas canvas) {
-            float scale = Math.min(getWidth(), getHeight()) / 108f;
-            canvas.save();
-            canvas.scale(scale, scale);
-            paint.setStyle(Paint.Style.FILL);
-
-            // Three crisp facets form a horizon prism: mint top, teal left, lilac right.
-            poly(canvas, hat ? 0xFF3DBE85 : 0xFF55E6C1,
-                    54, 18, 84, 36, 54, 54, 24, 36);
-            poly(canvas, hat ? 0xFF22915F : 0xFF168F8B,
-                    24, 36, 54, 54, 54, 84, 24, 66);
-            poly(canvas, hat ? 0xFF176B46 : 0xFF5961C9,
-                    54, 54, 84, 36, 84, 66, 54, 84);
-
-            // A thin orbit line makes the mark read as "Horizon", not a generic cube.
-            paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(3.2f);
-            paint.setStrokeCap(Paint.Cap.ROUND);
-            paint.setColor(hat ? 0xFFF5C451 : 0xFFE9FFF9);
-            path.reset();
-            path.moveTo(14, 77);
-            path.cubicTo(33, 62, 75, 62, 94, 77);
-            canvas.drawPath(path, paint);
-
-            paint.setStyle(Paint.Style.FILL);
-            paint.setColor(hat ? 0xFFF5C451 : 0xFF55E6C1);
-            canvas.drawRoundRect(34, 91, 74, 95, 2, 2, paint);
-            if (hat) {
-                poly(canvas, 0xFFE5484D, 40, 28, 54, 7, 68, 28);
-                paint.setColor(0xFFFFFFFF);
-                canvas.drawRoundRect(37, 25, 71, 31, 3, 3, paint);
-                canvas.drawCircle(54, 6, 4.5f, paint);
-            }
-            canvas.restore();
+            super.onDraw(canvas);
+            if (mark == null) return;
+            float size = Math.min(getWidth(), getHeight());
+            float left = (getWidth() - size) / 2f;
+            float top = (getHeight() - size) / 2f;
+            canvas.drawBitmap(mark, null, new android.graphics.RectF(left, top, left + size, top + size), paint);
         }
     }
 
@@ -1919,6 +1899,7 @@ public class LauncherActivity extends Activity {
         card.setOrientation(LinearLayout.VERTICAL);
         card.setPadding(dp(18), dp(18), dp(18), dp(18));
         card.setBackground(shape(c[2], c[3], 22));
+        card.setElevation(dp(2));
         add(content, card, LinearLayout.LayoutParams.WRAP_CONTENT, 12);
         return card;
     }
