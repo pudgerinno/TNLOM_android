@@ -594,11 +594,18 @@ public class BuildProbeActivity extends Activity {
         log("Использую JDK: " + javaHome);
         log("Свободно во внутренней памяти: " + files.getUsableSpace() / (1L << 30) + " ГБ");
         log("Проверяю запуск Cargo через Android system-linker preload: " + preload.getName());
+        Map<String, String> javaEnvironment = new java.util.LinkedHashMap<>(environment);
+        // Java is started through linker64 explicitly below. The Termux preload is
+        // reserved for Python/Cargo child processes; leaving it enabled here makes
+        // termux-exec wrap linker64 a second time and shifts "-version" into argv[1].
+        javaEnvironment.remove("LD_PRELOAD");
+        javaEnvironment.remove("TERMUX_EXEC__SYSTEM_LINKER_EXEC__MODE");
+        javaEnvironment.remove("TERMUX_EXEC__PROC_SELF_EXE");
         for (String tool : new String[] {"java", "javac"}) {
             File executable = new File(javaHome, "bin/" + tool);
-            log("Проверяю " + tool + " через Android system linker...");
+            log("Проверяю " + tool + " через чистый Android system linker...");
             int javaCode = exec(prefixed(linker, executable.getAbsolutePath(), "-version"),
-                    environment, 2);
+                    javaEnvironment, 2);
             if (javaCode != 0) {
                 throw new IOException("Не удалось запустить " + tool
                         + " из JDK 25 через Android linker (код " + javaCode
