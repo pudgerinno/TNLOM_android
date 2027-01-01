@@ -2095,11 +2095,20 @@ public class LauncherActivity extends Activity {
                 return;
             }
         }
+        boolean importedResourcePack = dir.equals(packsDir());
+        if (importedResourcePack) {
+            List<String> enabled = enabledPacks();
+            String packId = "file/" + name;
+            enabled.remove(packId);
+            enabled.add(packId);
+            saveEnabledPacks(enabled);
+        }
         delete(backup);
         show(after);
-        toast(importedMod == null
-                ? name + " добавлен. " + done
-                : importedMod.name + " добавлен как " + name + " и включён. Перезапусти игру.");
+        toast(importedMod != null
+                ? importedMod.name + " добавлен как " + name + " и включён. Перезапусти игру."
+                : importedResourcePack ? name + " добавлен и включён. Изменения применятся при следующем запуске."
+                : name + " добавлен. " + done);
     }
 
     @Override
