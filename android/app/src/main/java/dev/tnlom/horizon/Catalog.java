@@ -238,11 +238,7 @@ final class Catalog {
         }
         List<String> compatibleTags = compatibleGameVersionTags(gameVersion);
         JSONArray versionFacet = new JSONArray();
-        JSONArray versionFilter = new JSONArray();
-        for (String tag : compatibleTags) {
-            versionFacet.put("versions:" + tag);
-            versionFilter.put(tag);
-        }
+        for (String tag : compatibleTags) versionFacet.put("versions:" + tag);
         JSONArray facets = new JSONArray()
                 .put(new JSONArray().put("project_type:resourcepack"))
                 .put(versionFacet);
@@ -382,7 +378,7 @@ final class Catalog {
         if (filename == null || filename.length() > 180
                 || !filename.toLowerCase(Locale.ROOT).endsWith(".zip")
                 || filename.startsWith(".") || filename.contains("..")
-                || filename.contains("/") || filename.contains("\\\\")) return false;
+                || filename.contains("/") || filename.contains("\\")) return false;
         for (int i = 0; i < filename.length(); i++) {
             if (Character.isISOControl(filename.charAt(i))) return false;
         }
