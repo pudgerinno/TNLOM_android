@@ -56,6 +56,59 @@ class MarkerFormatTests(unittest.TestCase):
         self.assertEqual(prepare_on_phone.normalize_marker_text(value + "\n"), value)
 
 
+class ExistingInstallTests(unittest.TestCase):
+    def make_install(self, shared, commit="c" * 40, schema=7, version="26.4.1",
+                     legacy_markers=True):
+        folder = shared / version
+        folder.mkdir(parents=True)
+        (folder / "horizon-resources.json").write_text(
+            json.dumps({"schema": schema, "minecraft": version}), encoding="utf-8"
+        )
+        marker_dir = shared / ".tnlom-commits"
+        marker_dir.mkdir()
+        suffix = "\\n" if legacy_markers else "\n"
+        (marker_dir / f"{version}.txt").write_text(commit + suffix, encoding="utf-8")
+        (shared / "current-version.txt").write_text(version + suffix, encoding="utf-8")
+        return folder
+
+    def test_existing_matching_install_is_found_and_legacy_markers_repaired(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            shared = Path(temp_dir) / "Horizon"
+            shared.mkdir()
+            commit = "c" * 40
+            folder = self.make_install(shared, commit=commit)
+            found = prepare_on_phone.find_prepared_install(shared, commit, 7)
+            self.assertEqual(found, "26.4.1")
+            marker = (shared / ".tnlom-commits" / "26.4.1.txt").read_text(encoding="utf-8")
+            current = (shared / "current-version.txt").read_text(encoding="utf-8")
+            self.assertEqual(marker, commit + "\n")
+            self.assertEqual(current, "26.4.1\n")
+            self.assertTrue((folder / "horizon-resources.json").is_file())
+
+    def test_existing_install_with_wrong_commit_is_not_reused(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            shared = Path(temp_dir) / "Horizon"
+            shared.mkdir()
+            self.make_install(shared, commit="c" * 40)
+            self.assertIsNone(prepare_on_phone.find_prepared_install(shared, "d" * 40, 7))
+
+    def test_existing_install_with_wrong_schema_is_not_reused(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            shared = Path(temp_dir) / "Horizon"
+            shared.mkdir()
+            self.make_install(shared, schema=6)
+            self.assertIsNone(prepare_on_phone.find_prepared_install(shared, "c" * 40, 7))
+
+    def test_existing_install_with_wrong_minecraft_version_is_not_reused(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            shared = Path(temp_dir) / "Horizon"
+            shared.mkdir()
+            self.make_install(shared, version="26.3")
+            self.assertIsNone(
+                prepare_on_phone.find_prepared_install(shared, "c" * 40, 7, "26.4.1")
+            )
+
+
 class ResourceSchemaTests(unittest.TestCase):
     def test_pinned_schema_is_accepted(self):
         with tempfile.TemporaryDirectory() as temp_dir:
