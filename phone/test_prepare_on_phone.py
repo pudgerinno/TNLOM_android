@@ -57,6 +57,38 @@ class MarkerFormatTests(unittest.TestCase):
         self.assertEqual(prepare_on_phone.normalize_marker_text(value + "\n"), value)
 
 
+class CopyProgressTests(unittest.TestCase):
+    def test_copy_reports_monotonic_progress_and_skips_prepare_lock(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            source = root / "source"
+            destination = root / "destination"
+            (source / "assets" / "nested").mkdir(parents=True)
+            (source / "assets" / "nested" / "a.bin").write_bytes(b"a" * (1 << 20))
+            (source / "assets" / "nested" / "b.bin").write_bytes(b"second-file")
+            (source / ".horizon-prepare.lock").write_text("lock", encoding="utf-8")
+
+            output = io.StringIO()
+            with patch.object(prepare_on_phone.time, "monotonic", side_effect=[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]):
+                with __import__("contextlib").redirect_stdout(output):
+                    prepare_on_phone.copy_tree_with_progress(source, destination)
+
+            events = [
+                line.split("|")
+                for line in output.getvalue().splitlines()
+                if line.startswith("TNLOM_COPY_PROGRESS|")
+            ]
+            self.assertGreaterEqual(len(events), 2)
+            parsed = [(int(e[1]), int(e[2]), int(e[3]), int(e[4])) for e in events]
+            self.assertEqual(parsed[0], (0, 2, 0, (1 << 20) + len(b"second-file")))
+            self.assertEqual(parsed[-1], (2, 2, (1 << 20) + len(b"second-file"),
+                                          (1 << 20) + len(b"second-file")))
+            self.assertTrue(all(a[1:] == b[1:] or b[3] >= a[3] for a, b in zip(parsed, parsed[1:])))
+            self.assertEqual((destination / "assets/nested/a.bin").read_bytes(), b"a" * (1 << 20))
+            self.assertEqual((destination / "assets/nested/b.bin").read_bytes(), b"second-file")
+            self.assertFalse((destination / ".horizon-prepare.lock").exists())
+
+
 class ExistingInstallTests(unittest.TestCase):
     def make_install(self, shared, commit="c" * 40, schema=7, version="26.4.1",
                      legacy_markers=True):
