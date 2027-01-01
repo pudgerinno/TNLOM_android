@@ -241,36 +241,10 @@ jobs:
           path.write_text(source.replace(old, new, 1), encoding="utf-8")
           PY
 
-          # Android app-private binaries cannot be spawned by pathname directly.
-          # The system linker must receive the Java ELF path as argv[1], followed by
-          # JVM arguments such as -version. Keep desktop builds unchanged.
-          python3 - <<'PY'
-          from pathlib import Path
-
-          path = Path("horizon/crates/horizon-prepare/src/java.rs")
-          source = path.read_text(encoding="utf-8")
-          old = """pub(crate) fn command(program: impl AsRef<OsStr>) -> Command {
-              let mut command = Command::new(program);"""
-          new = """pub(crate) fn command(program: impl AsRef<OsStr>) -> Command {
-              #[cfg(target_os = "android")]
-              let mut command = {
-                  let mut command = Command::new("/system/bin/linker64");
-                  command.arg(program.as_ref());
-                  // We already invoked the Android linker explicitly. Do not let
-                  // termux-exec wrap linker64 a second time and shift argv.
-                  command.env_remove("LD_PRELOAD");
-                  command.env_remove("TERMUX_EXEC__SYSTEM_LINKER_EXEC__MODE");
-                  command.env_remove("TERMUX_EXEC__PROC_SELF_EXE");
-                  command
-              };
-              #[cfg(not(target_os = "android"))]
-              let mut command = Command::new(program);"""
-          count = source.count(old)
-          if count != 1:
-              raise SystemExit(f"Android Java launcher: expected one command() anchor, found {count}")
-          path.write_text(source.replace(old, new, 1), encoding="utf-8")
-          PY
-          grep -A10 'pub(crate) fn command' horizon/crates/horizon-prepare/src/java.rs
+          # Keep Horizon's normal Command::new(java): the bundled termux-exec
+          # preload routes app-private executables through linker64 and exports
+          # TERMUX_EXEC__PROC_SELF_EXE. The proc-self-exe shim below fixes the
+          # OpenJDK launcher lookup without manually nesting linker64.
           schema="$(sed -nE 's/^pub const SCHEMA: i64 = ([0-9]+);$/\1/p' horizon/crates/horizon-prepare/src/lib.rs | head -1)"
           [[ "$schema" =~ ^[1-9][0-9]*$ ]] || {
             echo "::error::Не удалось определить schema ресурсов в Horizon $full"
@@ -392,9 +366,22 @@ jobs:
           mkdir -p android/app/src/main/assets android/app/src/main/jniLibs/arm64-v8a
           (cd jre && zip -qr ../android/app/src/main/assets/jre.zip .)
           SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
-          "$SDK/ndk/$NDK_VERSION/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android28-clang" \
+          TOOLS="$SDK/ndk/$NDK_VERSION/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          "$TOOLS/aarch64-linux-android28-clang" \
             -O2 -Wall android/app/src/main/c/javarun.c \
             -o android/app/src/main/jniLibs/arm64-v8a/libjavarun.so -ldl
+
+          # OpenJDK reads /proc/self/exe to locate its launcher. When Android's
+          # linker64 starts an app-private ELF, that symlink points at linker64.
+          # This preload uses TERMUX_EXEC__PROC_SELF_EXE to restore the real path.
+          "$TOOLS/aarch64-linux-android28-clang" \
+            -shared -fPIC -O2 -Wall -Wextra \
+            android/app/src/main/c/termux_proc_self_exe.c \
+            -o android/app/src/main/assets/libtermux-proc-self-exe.so
+          "$TOOLS/llvm-readelf" -h android/app/src/main/assets/libtermux-proc-self-exe.so \
+            | grep -q 'Machine:.*AArch64'
+          "$TOOLS/llvm-readelf" -Ws android/app/src/main/assets/libtermux-proc-self-exe.so \
+            | grep -q 'readlink'
 
       - uses: gradle/actions/setup-gradle@v4
         with:
@@ -443,6 +430,7 @@ jobs:
           "$APKSIGNER" verify --verbose "release/Horizon-${LABEL}.apk"
           unzip -l "release/Horizon-${LABEL}.apk" | grep -q 'lib/arm64-v8a/libhorizon_android.so'
           unzip -l "release/Horizon-${LABEL}.apk" | grep -q 'assets/jre.zip'
+          unzip -l "release/Horizon-${LABEL}.apk" | grep -q 'assets/libtermux-proc-self-exe.so'
           unzip -l "release/Horizon-${LABEL}.apk" | grep -q 'assets/prepare_on_phone.py'
           unzip -l "release/Horizon-${LABEL}.apk" | grep -q 'assets/horizon-prepare'
           unzip -l "release/Horizon-${LABEL}.apk" | grep -q 'assets/horizon_resource_schema.txt'
