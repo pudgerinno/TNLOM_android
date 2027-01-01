@@ -228,21 +228,28 @@ final class Catalog {
     }
 
     /**
-     * Supplements the small reviewed Horizon registry with resource packs from Modrinth.
-     * Only packs with a version explicitly tagged for the selected Minecraft version are shown.
+     * Supplements the small reviewed Horizon registry with version-matched resource packs from Modrinth.
+     * Many packs use compatibility tags such as 26.4.x rather than listing every patch separately.
      */
     static List<Project> fetchModrinthResourcePacks(String gameVersion, String query)
             throws IOException, JSONException {
         if (gameVersion == null || !gameVersion.matches("[0-9A-Za-z._-]{1,32}")) {
             return new ArrayList<>();
         }
+        List<String> compatibleTags = compatibleGameVersionTags(gameVersion);
+        JSONArray versionFacet = new JSONArray();
+        JSONArray versionFilter = new JSONArray();
+        for (String tag : compatibleTags) {
+            versionFacet.put("versions:" + tag);
+            versionFilter.put(tag);
+        }
         JSONArray facets = new JSONArray()
                 .put(new JSONArray().put("project_type:resourcepack"))
-                .put(new JSONArray().put("versions:" + gameVersion));
+                .put(versionFacet);
         StringBuilder searchUrl = new StringBuilder(MODRINTH)
                 .append("/search?facets=")
                 .append(encode(facets.toString()))
-                .append("&index=downloads&limit=24&offset=0");
+                .append("&index=downloads&limit=48&offset=0");
         if (query != null && !query.trim().isEmpty()) {
             searchUrl.append("&query=").append(encode(query.trim()));
         }
@@ -282,7 +289,7 @@ final class Catalog {
             String projectId = hit.optString("project_id");
             if (!projectId.matches("[A-Za-z0-9]{1,64}")) return null;
             String versionsUrl = MODRINTH + "/project/" + projectId
-                    + "/version?game_versions=" + encode(new JSONArray().put(gameVersion).toString())
+                    + "/version?game_versions=" + encode(compatibleGameVersionTagsJson(gameVersion))
                     + "&loaders=" + encode(new JSONArray().put("minecraft").toString())
                     + "&include_changelog=false";
             JSONArray versions = getJsonArray(versionsUrl, 4L << 20);
@@ -290,11 +297,12 @@ final class Catalog {
                 JSONObject version = versions.optJSONObject(i);
                 if (version == null) continue;
                 JSONArray gameVersions = version.optJSONArray("game_versions");
-                boolean exactGame = false;
+                boolean compatibleGame = false;
+                List<String> allowedTags = compatibleGameVersionTags(gameVersion);
                 for (int g = 0; gameVersions != null && g < gameVersions.length(); g++) {
-                    if (gameVersion.equals(gameVersions.optString(g))) exactGame = true;
+                    if (allowedTags.contains(gameVersions.optString(g))) compatibleGame = true;
                 }
-                if (!exactGame) continue;
+                if (!compatibleGame) continue;
                 JSONArray files = version.optJSONArray("files");
                 JSONObject file = null;
                 for (int f = 0; files != null && f < files.length(); f++) {
@@ -315,8 +323,7 @@ final class Catalog {
                 String sha512 = hashes == null ? "" : hashes.optString("sha512").toLowerCase(Locale.ROOT);
                 String sha1 = hashes == null ? "" : hashes.optString("sha1").toLowerCase(Locale.ROOT);
                 long size = file.optLong("size");
-                if (!filename.matches("[A-Za-z0-9][A-Za-z0-9._ -]{0,119}\\.zip")
-                        || filename.contains("..")
+                if (!safeResourcePackFilename(filename)
                         || !url.startsWith("https://cdn.modrinth.com/")
                         || size <= 0 || size > MAX_RESOURCE_PACK
                         || !(sha512.matches("[0-9a-f]{128}") || sha1.matches("[0-9a-f]{40}"))) {
@@ -334,7 +341,8 @@ final class Catalog {
                 project.stars = hit.optLong("follows");
                 project.version = version.optString("version_number", "?");
                 project.game = gameVersion;
-                project.file = filename;
+                // Prefix the project id: two packs can publish a file with the same basename.
+                project.file = project.id + "-" + filename;
                 project.url = url;
                 project.sha256 = null;
                 project.sha512 = sha512.matches("[0-9a-f]{128}") ? sha512 : null;
@@ -347,6 +355,38 @@ final class Catalog {
             // Search results are best-effort; do not make the official catalog unavailable.
         }
         return null;
+    }
+
+    /** Exact patch plus the major.minor compatibility tags Modrinth commonly uses. */
+    private static List<String> compatibleGameVersionTags(String version) {
+        List<String> tags = new ArrayList<>();
+        tags.add(version);
+        int lastDot = version.lastIndexOf('.');
+        if (lastDot > 0) {
+            String majorMinor = version.substring(0, lastDot);
+            String wildcard = majorMinor + ".x";
+            if (!tags.contains(wildcard)) tags.add(wildcard);
+            if (!tags.contains(majorMinor)) tags.add(majorMinor);
+        }
+        return tags;
+    }
+
+    private static String compatibleGameVersionTagsJson(String version) {
+        JSONArray array = new JSONArray();
+        for (String tag : compatibleGameVersionTags(version)) array.put(tag);
+        return array.toString();
+    }
+
+    /** Modrinth filenames are safe as a single leaf, including non-ASCII author names. */
+    private static boolean safeResourcePackFilename(String filename) {
+        if (filename == null || filename.length() > 180
+                || !filename.toLowerCase(Locale.ROOT).endsWith(".zip")
+                || filename.startsWith(".") || filename.contains("..")
+                || filename.contains("/") || filename.contains("\\\\")) return false;
+        for (int i = 0; i < filename.length(); i++) {
+            if (Character.isISOControl(filename.charAt(i))) return false;
+        }
+        return true;
     }
 
     private static String encode(String value) throws IOException {
