@@ -240,6 +240,32 @@ jobs:
               raise SystemExit(f"Expected one horizon-prepare lock anchor, found {count}")
           path.write_text(source.replace(old, new, 1), encoding="utf-8")
           PY
+
+          # Android app-private binaries cannot be spawned by pathname directly.
+          # The system linker must receive the Java ELF path as argv[1], followed by
+          # JVM arguments such as -version. Keep desktop builds unchanged.
+          python3 - <<'PY'
+          from pathlib import Path
+
+          path = Path("horizon/crates/horizon-prepare/src/java.rs")
+          source = path.read_text(encoding="utf-8")
+          old = """pub(crate) fn command(program: impl AsRef<OsStr>) -> Command {
+              let mut command = Command::new(program);"""
+          new = """pub(crate) fn command(program: impl AsRef<OsStr>) -> Command {
+              #[cfg(target_os = "android")]
+              let mut command = {
+                  let mut command = Command::new("/system/bin/linker64");
+                  command.arg(program.as_ref());
+                  command
+              };
+              #[cfg(not(target_os = "android"))]
+              let mut command = Command::new(program);"""
+          count = source.count(old)
+          if count != 1:
+              raise SystemExit(f"Android Java launcher: expected one command() anchor, found {count}")
+          path.write_text(source.replace(old, new, 1), encoding="utf-8")
+          PY
+          grep -A10 'pub(crate) fn command' horizon/crates/horizon-prepare/src/java.rs
           schema="$(sed -nE 's/^pub const SCHEMA: i64 = ([0-9]+);$/\1/p' horizon/crates/horizon-prepare/src/lib.rs | head -1)"
           [[ "$schema" =~ ^[1-9][0-9]*$ ]] || {
             echo "::error::Не удалось определить schema ресурсов в Horizon $full"
