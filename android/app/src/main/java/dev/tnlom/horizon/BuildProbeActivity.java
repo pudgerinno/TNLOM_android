@@ -596,15 +596,19 @@ public class BuildProbeActivity extends Activity {
         log("Использую JDK: " + javaHome);
         log("Свободно во внутренней памяти: " + files.getUsableSpace() / (1L << 30) + " ГБ");
         log("Проверяю запуск Cargo через Android system-linker preload: " + preload.getName());
+        File procSelfExeShim = new File(usr, "lib/libtermux-proc-self-exe.so");
+        if (!procSelfExeShim.isFile()) {
+            throw new IOException("Не установлен Android proc-self-exe shim: " + procSelfExeShim);
+        }
         Map<String, String> javaEnvironment = new java.util.LinkedHashMap<>(environment);
-        // This preflight starts linker64 directly from the Android app process, so
-        // termux-exec cannot populate TERMUX_EXEC__PROC_SELF_EXE for this first ELF.
-        // Set it ourselves; the preload shim makes OpenJDK's /proc/self/exe lookup
-        // resolve to java/javac rather than /system/bin/linker64.
+        // This preflight starts linker64 directly from the Android app process,
+        // outside termux-exec. Load only the readlink shim and supply the real path.
+        javaEnvironment.put("LD_PRELOAD", procSelfExeShim.getAbsolutePath());
+        javaEnvironment.remove("TERMUX_EXEC__SYSTEM_LINKER_EXEC__MODE");
         for (String tool : new String[] {"java", "javac"}) {
             File executable = new File(javaHome, "bin/" + tool);
             javaEnvironment.put("TERMUX_EXEC__PROC_SELF_EXE", executable.getAbsolutePath());
-            log("Проверяю " + tool + " через Android system linker + proc-self-exe shim...");
+            log("Проверяю " + tool + " через linker64 + proc-self-exe shim...");
             int javaCode = exec(prefixed(linker, executable.getAbsolutePath(), "-version"),
                     javaEnvironment, 2);
             if (javaCode != 0) {
