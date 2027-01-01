@@ -355,30 +355,35 @@ jobs:
           df -i .
           gh release download jre25 -R MDTCopper/android-openjdk -D jre-dl
           mkdir jre
-          # Validate both compressed assets independently before extraction.
-          xz -t jre-dl/universal.tar.xz
-          tar -xJf jre-dl/universal.tar.xz -C jre --no-same-owner --no-same-permissions
-          # The upstream universal archive can carry restrictive directory
-          # permissions. Restore owner write permission before merging ARM64 files.
-          chmod -R u+rwX jre
-          # Locate the ARM64-specific archive without relying on `ls` globs.
-          # With `set -euo pipefail`, an unmatched glob makes `ls` exit 2.
-          mapfile -t arm64_archives < <(find jre-dl -maxdepth 1 -type f \
-            \( -iname '*arm64*.tar.xz' -o -iname '*aarch64*.tar.xz' \) -print | sort)
-          if [ ${#arm64_archives[@]} -eq 0 ]; then
-            echo "::error::No ARM64 JRE archive found in release jre25"
-            echo "Downloaded release assets:"
-            find jre-dl -maxdepth 1 -type f -printf '%f\n' | sort
+          # Pin the official release asset digests before decompression. This is
+          # more useful than xz -t alone, which failed on the hosted runner without
+          # producing diagnostics (exit 74), while the same tar extraction passed
+          # in the earlier successful build.
+          echo "Checking official JDK 25 release asset hashes..."
+          echo "2a31aa717cdcc5459246ccc3adee71ac40eea0bc424c4c3292bd4bd76edd1b78  jre-dl/universal.tar.xz" | sha256sum --check -
+          echo "45a8af868da18964ffbdbb0abe505210aff1af1fc61599483f8c3d5f34b7e491  jre-dl/bin-arm64.tar.xz" | sha256sum --check -
+          # Use a single decompression thread and stream directly into tar to avoid
+          # xz's separate test pass and its runner-specific exit-74 failure.
+          if ! xz --threads=1 --decompress --stdout jre-dl/universal.tar.xz \
+              | tar -x -C jre --no-same-owner --no-same-permissions; then
+            echo "::error::Failed to unpack universal JDK 25 runtime"
+            df -h .
+            df -i .
             exit 1
           fi
-          bin="${arm64_archives[0]}"
+          chmod -R u+rwX jre
+          # The ARM64 archive is pinned by the official SHA-256 above.
+          bin="jre-dl/bin-arm64.tar.xz"
           echo "Using ARM64 JRE archive: $(basename "$bin")"
-          xz -t "$bin"
-          if ! tar -xJf "$bin" -C jre --no-same-owner --no-same-permissions; then
-            echo "::error::Failed to extract ARM64 JRE archive: $(basename "$bin")"
+          if ! xz --threads=1 --decompress --stdout "$bin" \
+              | tar -x -C jre --no-same-owner --no-same-permissions; then
+            echo "::error::Failed to stream-extract ARM64 JRE archive: $(basename "$bin")"
             echo "Filesystem status after extraction failure:"
             df -h .
             df -i .
+            echo "Archive metadata:"
+            ls -lh "$bin"
+            sha256sum "$bin"
             echo "JRE extraction directory:"
             ls -lad jre jre/bin jre/lib 2>&1 || true
             exit 1
