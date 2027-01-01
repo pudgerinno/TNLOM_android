@@ -723,15 +723,18 @@ public class LauncherActivity extends Activity {
     private final ExecutorService network = Executors.newFixedThreadPool(3);
 
     private String loadError;
+    private int modrinthSearchGeneration;
+    private boolean modrinthSearching;
 
     private void catalogPage() {
-        title("Каталог", "Официальный реестр horizon-mods. Каждый файл проверяется по SHA-256.");
+        title("Каталог", "Ресурспаки — Horizon Registry + Modrinth для выбранной версии Minecraft. Моды — только совместимые .hmod; Fabric/Forge .jar здесь не запускаются.");
         EditText search = field("Поиск: название или автор", query, InputType.TYPE_CLASS_TEXT);
         search.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
         search.setSingleLine(true);
         search.setOnEditorActionListener((v, action, event) -> {
             query = search.getText().toString().trim();
             shown = 20;
+            if (kind.isEmpty() || kind.equals("resourcepack")) searchModrinthResourcePacks(query);
             android.view.inputmethod.InputMethodManager keyboard =
                     getSystemService(android.view.inputmethod.InputMethodManager.class);
             keyboard.hideSoftInputFromWindow(search.getWindowToken(), 0);
@@ -779,11 +782,19 @@ public class LauncherActivity extends Activity {
         if (loading) return;
         loading = true;
         loadError = null;
+        final String gameVersion = minecraftVersion();
         network.execute(() -> {
             List<Catalog.Project> found = null;
             String error = null;
             try {
-                found = Catalog.fetch(new File(getCacheDir(), "hmod-index.json"));
+                found = Catalog.fetch(new File(getCacheDir(), "hmod-index.json"), gameVersion);
+                if (gameVersion != null) {
+                    try {
+                        found.addAll(Catalog.fetchModrinthResourcePacks(gameVersion, ""));
+                    } catch (IOException | org.json.JSONException ignored) {
+                        // The reviewed Horizon registry remains usable when Modrinth is offline.
+                    }
+                }
             } catch (IOException | org.json.JSONException e) {
                 error = e.getMessage() == null ? e.toString() : e.getMessage();
             }
@@ -795,6 +806,34 @@ public class LauncherActivity extends Activity {
                 loadError = failed;
                 if (page == CATALOG) show(CATALOG);
                 else if (page == PACKS) show(PACKS);
+            });
+        });
+    }
+
+    /** Updates only the Modrinth resource-pack slice; the Horizon mod index stays cached. */
+    private void searchModrinthResourcePacks(String text) {
+        String gameVersion = minecraftVersion();
+        if (gameVersion == null || catalog == null) return;
+        final int generation = ++modrinthSearchGeneration;
+        modrinthSearching = true;
+        network.execute(() -> {
+            List<Catalog.Project> found = new ArrayList<>();
+            String error = null;
+            try {
+                found = Catalog.fetchModrinthResourcePacks(gameVersion, text);
+            } catch (IOException | org.json.JSONException e) {
+                error = e.getMessage() == null ? e.toString() : e.getMessage();
+            }
+            List<Catalog.Project> results = found;
+            String failed = error;
+            runOnUiThread(() -> {
+                if (generation != modrinthSearchGeneration) return;
+                modrinthSearching = false;
+                if (catalog == null) return;
+                catalog.removeIf(p -> "Modrinth".equals(p.source));
+                catalog.addAll(results);
+                if (failed != null && !failed.isEmpty()) toast("Modrinth недоступен: " + failed);
+                if (page == CATALOG || page == PACKS) show(page);
             });
         });
     }
@@ -879,7 +918,8 @@ public class LauncherActivity extends Activity {
         }
         String info = (p.authors.isEmpty() ? "" : p.authors + " · ") + "скачиваний " + p.downloads
                 + (p.size > 0 ? " · " + sizeText(p.size) : "")
-                + (p.game == null || p.game.isEmpty() ? "" : " · для " + p.game);
+                + (p.game == null || p.game.isEmpty() ? "" : " · для " + p.game)
+                + (p.source == null || p.source.isEmpty() ? "" : " · " + p.source);
         TextView meta = text(info, 12, MUTED, false);
         meta.setPadding(0, dp(8), 0, 0);
         box.addView(meta);
@@ -934,6 +974,13 @@ public class LauncherActivity extends Activity {
                         last[0] = now;
                         runOnUiThread(() -> bar.setProgress((int) (done * 1000 / Math.max(p.size, 1))));
                     });
+                    if (p.kind.equals("resourcepack")) {
+                        List<String> enabled = enabledPacks();
+                        String packId = "file/" + p.file;
+                        enabled.remove(packId);
+                        enabled.add(packId);
+                        saveEnabledPacks(enabled);
+                    }
                 } catch (IOException e) {
                     error = e.getMessage();
                 }
