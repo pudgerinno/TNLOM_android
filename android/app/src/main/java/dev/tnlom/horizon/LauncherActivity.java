@@ -434,31 +434,162 @@ public class LauncherActivity extends Activity {
                 .putExtra("tnlom_prepare_resources", true));
     }
 
+    private static final class ModPackageInfo {
+        String id, name, version, api, error;
+        boolean nativeMod;
+    }
+
+    /** Reads the root horizon-mod.toml from a .hmod or a folder mod. */
+    private ModPackageInfo inspectModPackage(File packageFile) {
+        ModPackageInfo info = new ModPackageInfo();
+        try {
+            byte[] manifestBytes;
+            boolean hasWasm;
+            String toml;
+            if (packageFile.isDirectory()) {
+                File manifest = new File(packageFile, "horizon-mod.toml");
+                if (!manifest.isFile() || manifest.length() <= 0 || manifest.length() > (1 << 20)) {
+                    info.error = "нет horizon-mod.toml в корне";
+                    return info;
+                }
+                try (InputStream in = new FileInputStream(manifest)) {
+                    manifestBytes = readAll(in, 1 << 20);
+                }
+                hasWasm = new File(packageFile, "mod.wasm").isFile();
+            } else {
+                try (ZipFile zip = new ZipFile(packageFile)) {
+                    ZipEntry entry = zip.getEntry("horizon-mod.toml");
+                    if (entry == null || entry.getSize() > (1 << 20)) {
+                        info.error = "нет horizon-mod.toml в корне архива";
+                        return info;
+                    }
+                    try (InputStream in = zip.getInputStream(entry)) {
+                        manifestBytes = readAll(in, 1 << 20);
+                    }
+                    hasWasm = zip.getEntry("mod.wasm") != null;
+                }
+            }
+            toml = new String(manifestBytes, StandardCharsets.UTF_8);
+            int section = toml.indexOf("\n[");
+            String root = section < 0 ? toml : toml.substring(0, section);
+            info.id = topLevelTomlString(root, "id");
+            info.name = topLevelTomlString(root, "name");
+            info.version = topLevelTomlString(root, "version");
+            info.api = topLevelTomlString(root, "api");
+            info.nativeMod = hasTomlSection(toml, "native");
+            boolean declaresWasm = hasTomlSection(toml, "wasm");
+            if (info.id == null || !info.id.matches("[a-z0-9_]{1,64}")) {
+                info.error = "некорректный id в horizon-mod.toml";
+            } else if (info.name == null || info.name.isEmpty() || info.version == null || info.version.isEmpty()) {
+                info.error = "в манифесте не хватает name/version";
+            } else if (!"0.2".equals(info.api)) {
+                info.error = "Content API " + (info.api == null ? "не указан" : info.api)
+                        + "; эта сборка поддерживает 0.2";
+            } else if (info.nativeMod) {
+                info.error = "это Native Mod: его нужно собрать под точный commit Horizon, обычный импорт не запускает native-код";
+            } else if (hasWasm != declaresWasm) {
+                info.error = "mod.wasm и секция [wasm] в манифесте не совпадают";
+            } else {
+                info.error = null;
+            }
+        } catch (IOException | RuntimeException e) {
+            info.error = "не удалось прочитать .hmod: " + e.getMessage();
+        }
+        return info;
+    }
+
+    private static String topLevelTomlString(String root, String key) {
+        for (String line : root.split("\\r?\\n")) {
+            String value = line.trim();
+            String prefix = key + " =";
+            if (!value.startsWith(prefix)) continue;
+            int first = value.indexOf('"');
+            int last = value.lastIndexOf('"');
+            if (first >= 0 && last > first) return value.substring(first + 1, last);
+        }
+        return null;
+    }
+
+    private static boolean hasTomlSection(String toml, String name) {
+        String expected = "[" + name + "]";
+        for (String line : toml.split("\\r?\\n")) {
+            if (line.trim().equals(expected)) return true;
+        }
+        return false;
+    }
+
+    private boolean modEnabled(String id) {
+        File enabledFile = new File(getFilesDir(), "game/horizon-mods.txt");
+        if (!enabledFile.isFile() || id == null) return false;
+        try (java.io.BufferedReader in = new java.io.BufferedReader(new java.io.InputStreamReader(
+                new FileInputStream(enabledFile), StandardCharsets.UTF_8))) {
+            for (String line; (line = in.readLine()) != null; ) {
+                if (line.trim().equals("mod." + id + ":true")) return true;
+            }
+        } catch (IOException ignored) {
+        }
+        return false;
+    }
+
+    /** Older app builds kept the user-picked filename; Horizon expects <manifest id>.hmod. */
+    private void normalizeImportedModNames() {
+        File[] files = modsDir().listFiles();
+        if (files == null) return;
+        for (File file : files) {
+            if (!file.isFile() || !file.getName().toLowerCase(Locale.ROOT).endsWith(".hmod")) continue;
+            ModPackageInfo info = inspectModPackage(file);
+            if (info.error != null || info.id == null) continue;
+            File canonical = new File(modsDir(), info.id + ".hmod");
+            if (!canonical.equals(file) && !canonical.exists()) file.renameTo(canonical);
+        }
+    }
+
     private void modsPage() {
-        title("Моды", "Свои .hmod и всё установленное. Готовые моды ищи в «Каталоге». Моды .jar (Fabric, Forge) не работают.");
+        title("Моды", "Поддерживаются Horizon content/WASM .hmod с Content API 0.2. Fabric/Forge .jar здесь не запускаются; Native Mods требуют отдельной сборки.");
         button(content, "＋  Добавить мод (.hmod)", v -> pickMod());
+        normalizeImportedModNames();
         File[] files = modsDir().listFiles();
         int shown = 0;
         if (files != null) {
             java.util.Arrays.sort(files);
             for (File mod : files) {
-                // The game keeps its own bookkeeping files next to the packages.
-                if (!mod.isDirectory() && !mod.getName().endsWith(".hmod")) continue;
+                if (!mod.isDirectory() && !mod.getName().toLowerCase(Locale.ROOT).endsWith(".hmod")) continue;
                 shown++;
+                ModPackageInfo info = inspectModPackage(mod);
+                boolean valid = info.error == null && info.id != null;
+                boolean enabled = valid && modEnabled(info.id);
                 LinearLayout row = card();
                 LinearLayout head = new LinearLayout(this);
                 head.setGravity(Gravity.CENTER_VERTICAL);
-                TextView name = text(mod.getName().replaceAll("\\.hmod$", ""), 16, TEXT, true);
+                String displayName = valid ? info.name : mod.getName();
+                TextView name = text(displayName, 16, TEXT, true);
                 head.addView(name, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
                 head.addView(label(mod.isDirectory() ? "папка" : sizeText(mod.length()), MUTED));
                 row.addView(head);
-                Button remove = danger(row, "Удалить", v -> new android.app.AlertDialog.Builder(this)
-                        .setMessage("Удалить " + mod.getName() + "?")
+                if (valid) {
+                    add(row, text(info.id + " · v" + info.version + " · API " + info.api, 12, MUTED, false), -2, 4);
+                    add(row, text(enabled ? "Включён · применится после перезапуска игры"
+                            : "Выключен", 12, enabled ? OK : WARN, true), -2, 4);
+                } else {
+                    add(row, text(info.error == null ? "Пакет не распознан" : info.error, 12, BAD, false), -2, 5);
+                }
+                LinearLayout actions = new LinearLayout(this);
+                if (valid) {
+                    half(actions, enabled ? "Выключить" : "Включить", v -> {
+                        try {
+                            Catalog.setEnabled(new File(getFilesDir(), "game"), info.id, !enabled);
+                            show(MODS);
+                        } catch (IOException e) {
+                            toast("Не удалось изменить список модов: " + e.getMessage());
+                        }
+                    });
+                }
+                half(actions, "Удалить", v -> new android.app.AlertDialog.Builder(this)
+                        .setMessage("Удалить " + displayName + "?")
                         .setPositiveButton("Удалить", (d, w) -> {
                             delete(mod);
                             try {
-                                Catalog.setEnabled(new File(getFilesDir(), "game"),
-                                        mod.getName().replaceAll("\\.hmod$", ""), null);
+                                if (valid) Catalog.setEnabled(new File(getFilesDir(), "game"), info.id, null);
                             } catch (IOException e) {
                                 toast("Не удалось обновить список модов: " + e.getMessage());
                             }
@@ -466,9 +597,10 @@ public class LauncherActivity extends Activity {
                         })
                         .setNegativeButton("Отмена", null)
                         .show());
+                add(row, actions, LinearLayout.LayoutParams.WRAP_CONTENT, 8);
             }
         }
-        if (shown == 0) empty("Пока ни одного мода", "Добавь свой файл или поставь мод из каталога.");
+        if (shown == 0) empty("Пока ни одного мода", "Добавь .hmod с подходящим Content API или поставь совместимый мод из каталога.");
     }
 
     /** What the launcher shows of one resource pack. */
