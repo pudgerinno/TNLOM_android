@@ -59,16 +59,16 @@ public class BuildProbeActivity extends Activity {
     private static final String PACKAGE_URL =
             "https://github.com/pudgerinno/TNLOM_android/releases/download/toolchain/toolchain-aarch64.tar.gz";
 
-    private static final int BG = Color.rgb(8, 13, 20);
-    private static final int SURFACE = Color.rgb(17, 30, 44);
-    private static final int SURFACE_ALT = Color.rgb(10, 18, 28);
-    private static final int BORDER = Color.rgb(36, 57, 76);
-    private static final int TEXT = Color.rgb(241, 246, 252);
-    private static final int MUTED = Color.rgb(145, 164, 184);
-    private static final int MINT = Color.rgb(85, 230, 193);
-    private static final int LILAC = Color.rgb(138, 140, 255);
-    private static final int AMBER = Color.rgb(255, 195, 91);
-    private static final int RED = Color.rgb(255, 112, 126);
+    private static final int BG = Color.rgb(7, 11, 20);
+    private static final int SURFACE = Color.rgb(17, 28, 45);
+    private static final int SURFACE_ALT = Color.rgb(12, 19, 33);
+    private static final int BORDER = Color.rgb(38, 55, 80);
+    private static final int TEXT = Color.rgb(244, 247, 255);
+    private static final int MUTED = Color.rgb(155, 170, 194);
+    private static final int MINT = Color.rgb(85, 229, 207);
+    private static final int LILAC = Color.rgb(141, 130, 255);
+    private static final int AMBER = Color.rgb(255, 196, 107);
+    private static final int RED = Color.rgb(255, 113, 133);
 
     private TextView out;
     private TextView stateLabel;
