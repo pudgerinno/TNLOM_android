@@ -297,7 +297,6 @@ final class Catalog {
         List<String> allowedTags = compatibleGameVersionTags(gameVersion);
         String versionsUrl = MODRINTH + "/project/" + projectId
                 + "/version?game_versions=" + encode(compatibleGameVersionTagsJson(gameVersion))
-                + "&loaders=" + encode(new JSONArray().put("minecraft").toString())
                 + "&include_changelog=false";
         JSONArray versions = getJsonArray(versionsUrl, 8L << 20);
         for (int i = 0; i < versions.length(); i++) {
@@ -308,12 +307,9 @@ final class Catalog {
             for (int g = 0; gameVersions != null && g < gameVersions.length(); g++) {
                 if (allowedTags.contains(gameVersions.optString(g))) compatibleGame = true;
             }
-            JSONArray loaders = version.optJSONArray("loaders");
-            boolean minecraftPack = false;
-            for (int l = 0; loaders != null && l < loaders.length(); l++) {
-                if ("minecraft".equals(loaders.optString(l))) minecraftPack = true;
-            }
-            if (!compatibleGame || !minecraftPack) continue;
+            // Resource packs are not loader-bound. Some Modrinth resource-pack versions
+            // have an empty loaders array; Minecraft-version compatibility is the relevant filter.
+            if (!compatibleGame) continue;
 
             JSONArray files = version.optJSONArray("files");
             JSONObject file = null;
@@ -600,6 +596,8 @@ final class Catalog {
         IOException last = null;
         for (int attempt = 0; attempt < 4; attempt++) {
             HttpURLConnection connection = null;
+            boolean bodyStarted = false;
+            boolean fatal = false;
             try {
                 connection = (HttpURLConnection) new URL(url).openConnection();
                 connection.setConnectTimeout(25000);
@@ -614,17 +612,25 @@ final class Catalog {
                     String detail = "";
                     InputStream error = connection.getErrorStream();
                     if (error != null) {
-                        ByteArrayOutputStream body = new ByteArrayOutputStream();
-                        try (InputStream in = error) { copy(in, body, 2048); }
-                        String text = new String(body.toByteArray(), StandardCharsets.UTF_8).trim();
-                        if (!text.isEmpty()) detail = ": " + text.replaceAll("\\s+", " ");
+                        try (InputStream in = error) {
+                            byte[] bytes = new byte[2048];
+                            int n = in.read(bytes);
+                            if (n > 0) {
+                                String text = new String(bytes, 0, n, StandardCharsets.UTF_8).trim();
+                                if (!text.isEmpty()) detail = ": " + text.replaceAll("\\s+", " ");
+                            }
+                        }
                     }
                     IOException problem = new IOException("HTTP " + status + " от "
                             + connection.getURL().getHost() + detail);
-                    if (status != 408 && status != 425 && status != 429
-                            && status < 500) throw problem;
+                    boolean retryable = status == 408 || status == 425 || status == 429 || status >= 500;
+                    if (!retryable) {
+                        fatal = true;
+                        throw problem;
+                    }
                     last = problem;
                 } else {
+                    bodyStarted = true;
                     try (InputStream in = connection.getInputStream()) {
                         copy(in, out, max);
                     }
@@ -632,7 +638,9 @@ final class Catalog {
                 }
             } catch (IOException e) {
                 last = e;
-                if (attempt == 3) break;
+                // The caller's output stream may already contain part of this response.
+                // Never append a retry to a truncated ZIP/JAR.
+                if (fatal || bodyStarted || attempt == 3) break;
             } finally {
                 if (connection != null) connection.disconnect();
             }
