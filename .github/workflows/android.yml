@@ -432,26 +432,71 @@ jobs:
             ls -lad jre jre/bin jre/lib 2>&1 || true
             exit "$arm64_extract_status"
           fi
-          test -n "$(find jre -name libjli.so)"
+          echo "JDK extraction complete; validating required launcher files..."
+          libjli="$(find jre -name libjli.so -print -quit)"
+          test -n "$libjli"
+          echo "Found JDK launcher library: $libjli"
+
           mkdir -p android/app/src/main/assets android/app/src/main/jniLibs/arm64-v8a
+          echo "[JDK 1/5] Packaging extracted JRE into APK assets..."
+          set +e
           (cd jre && zip -qr ../android/app/src/main/assets/jre.zip .)
+          zip_status=$?
+          set -e
+          echo "JRE zip exit code: $zip_status"
+          if [ "$zip_status" -ne 0 ]; then
+            echo "::error::JRE ZIP packaging failed with exit code $zip_status"
+            df -h .
+            ls -lh android/app/src/main/assets/jre.zip 2>&1 || true
+            exit "$zip_status"
+          fi
+          test -s android/app/src/main/assets/jre.zip
+          echo "JRE ZIP size: $(du -h android/app/src/main/assets/jre.zip | cut -f1)"
+
           SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
           TOOLS="$SDK/ndk/$NDK_VERSION/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          echo "[JDK 2/5] Compiling Java process launcher..."
+          set +e
           "$TOOLS/aarch64-linux-android28-clang" \
             -O2 -Wall android/app/src/main/c/javarun.c \
             -o android/app/src/main/jniLibs/arm64-v8a/libjavarun.so -ldl
+          javarun_status=$?
+          set -e
+          echo "Java launcher compile exit code: $javarun_status"
+          if [ "$javarun_status" -ne 0 ]; then
+            echo "::error::Could not compile libjavarun.so"
+            exit "$javarun_status"
+          fi
 
           # OpenJDK reads /proc/self/exe to locate its launcher. When Android's
-          # linker64 starts an app-private ELF, that symlink points at linker64.
+          # linker64 starts an app-private ELF, this symlink points at linker64.
           # This preload uses TERMUX_EXEC__PROC_SELF_EXE to restore the real path.
+          echo "[JDK 3/5] Compiling Android proc-self-exe compatibility shim..."
+          set +e
           "$TOOLS/aarch64-linux-android28-clang" \
             -shared -fPIC -O2 -Wall -Wextra \
             android/app/src/main/c/termux_proc_self_exe.c \
             -o android/app/src/main/assets/libtermux-proc-self-exe.so
+          shim_status=$?
+          set -e
+          echo "proc-self-exe shim compile exit code: $shim_status"
+          if [ "$shim_status" -ne 0 ]; then
+            echo "::error::Could not compile libtermux-proc-self-exe.so"
+            exit "$shim_status"
+          fi
+
+          echo "[JDK 4/5] Checking ARM64 ELF header..."
           "$TOOLS/llvm-readelf" -h android/app/src/main/assets/libtermux-proc-self-exe.so \
-            | grep -q 'Machine:.*AArch64'
+            > proc-self-exe-header.txt
+          grep -Eq 'Machine:.*AArch64' proc-self-exe-header.txt
+          echo "ELF architecture check passed."
+
+          echo "[JDK 5/5] Checking readlink interposition symbols..."
           "$TOOLS/llvm-readelf" -Ws android/app/src/main/assets/libtermux-proc-self-exe.so \
-            | grep -q 'readlink'
+            > proc-self-exe-symbols.txt
+          grep -q 'readlink' proc-self-exe-symbols.txt
+          grep -q 'readlinkat' proc-self-exe-symbols.txt
+          echo "ELF symbol checks passed."
 
       - uses: gradle/actions/setup-gradle@v4
         with:
