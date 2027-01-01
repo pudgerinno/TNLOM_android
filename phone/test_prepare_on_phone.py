@@ -22,6 +22,21 @@ class FakeResponse(io.BytesIO):
         self.close()
 
 
+class PinnedManifestTests(unittest.TestCase):
+    def test_url_uses_the_immutable_lock_sha1(self):
+        self.assertEqual(
+            prepare_on_phone.pinned_version_manifest_url(
+                "26.4.1", "2e78ccd27d8b41f8450ba452a9d47689ee544578"
+            ),
+            "https://piston-meta.mojang.com/v1/packages/"
+            "2e78ccd27d8b41f8450ba452a9d47689ee544578/26.4.1.json",
+        )
+
+    def test_invalid_lock_hash_is_rejected(self):
+        with self.assertRaises(RuntimeError):
+            prepare_on_phone.pinned_version_manifest_url("26.4.1", "not-a-sha1")
+
+
 class FetchConcurrencyTests(unittest.TestCase):
     def test_parallel_downloads_to_same_target_use_isolated_temp_files(self):
         payload = b"same asset requested by several activities" * 2048
