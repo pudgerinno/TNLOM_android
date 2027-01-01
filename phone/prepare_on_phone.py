@@ -46,6 +46,20 @@ def sha1(path):
     return h.hexdigest()
 
 
+def pinned_version_manifest_url(version, manifest_sha1):
+    """Build the immutable Mojang URL recorded in Horizon's research-lock.json."""
+    if not isinstance(version, str) or not version or any(
+            not (c.isascii() and (c.isalnum() or c in "._-")) for c in version):
+        raise RuntimeError(f"Некорректный идентификатор Minecraft в lock-файле: {version!r}")
+    if not isinstance(manifest_sha1, str) or len(manifest_sha1) != 40 or any(
+            c not in "0123456789abcdefABCDEF" for c in manifest_sha1):
+        raise RuntimeError("В research-lock.json отсутствует корректный minecraft.manifest_sha1.")
+    return (
+        f"https://piston-meta.mojang.com/v1/packages/"
+        f"{manifest_sha1.lower()}/{version}.json"
+    )
+
+
 def fetch(url, path, digest, expected_size=None, max_bytes=3 << 30):
     """Download, stream-hash and atomically install one file using a unique temp file.
 
@@ -150,12 +164,10 @@ def find_minecraft(version, client_sha1, candidates):
     return None
 
 
-def download_official_game(entry, mc_dir):
+def download_official_game(entry, mc_dir, version_json):
     """Download the pinned Minecraft client and its assets directly from Mojang."""
     version = entry["id"]
-    version_json = WORK / f"{version}.json"
-    fetch(entry["url"], version_json, entry["sha1"], entry.get("size"))
-    meta = json.loads(version_json.read_text(encoding="utf-8"))
+    meta = json.loads(Path(version_json).read_text(encoding="utf-8"))
 
     client = meta.get("downloads", {}).get("client")
     if not client:
@@ -307,10 +319,9 @@ def download_horizon_source(commit_ref):
     return full_commit
 
 
-def prepare_candidate(version_entry, mc_dirs, libraries, env):
+def prepare_candidate(version_entry, mc_dirs, libraries, env, version_json):
     version_id = version_entry["id"]
-    version_json = WORK / f"{version_id}.json"
-    fetch(version_entry["url"], version_json, version_entry["sha1"])
+    version_json = Path(version_json)
     meta = json.loads(version_json.read_text(encoding="utf-8"))
     client_meta = meta.get("downloads", {}).get("client")
     server_meta = meta.get("downloads", {}).get("server")
@@ -410,6 +421,13 @@ def main():
     if not entry:
         raise RuntimeError(f"Minecraft {locked_version!r}, закреплённый в Horizon, отсутствует в официальном Mojang manifest")
 
+    manifest_sha1 = lock_data.get("minecraft", {}).get("manifest_sha1")
+    version_json_url = pinned_version_manifest_url(locked_version, manifest_sha1)
+    version_json = WORK / f"{locked_version}.json"
+    print(f"Загружаю закреплённый Mojang version JSON: {version_json_url}")
+    fetch(version_json_url, version_json, manifest_sha1)
+    print(f"SHA-1 version JSON подтверждён по research-lock.json: {manifest_sha1.lower()}")
+
     mc_dirs = minecraft_dirs(args.minecraft_dir)
     print(f"Для Horizon {actual_commit} закреплена Minecraft {locked_version}; проверяю только эту версию.")
     if in_app:
@@ -451,21 +469,19 @@ def main():
             PREPARE_BIN = SRC / "target/release/horizon-prepare"
         libraries = WORK / "libraries"
         selected = None
-        version_json = WORK / f"{locked_version}.json"
-        fetch(entry["url"], version_json, entry["sha1"], entry.get("size"))
         client_sha1 = json.loads(version_json.read_text(encoding="utf-8")) \
             .get("downloads", {}).get("client", {}).get("sha1", "")
         local = find_minecraft(locked_version, client_sha1, mc_dirs) if client_sha1 else None
         if local:
             print(f"Использую локальные файлы Minecraft: {local}")
             try:
-                selected = prepare_candidate(entry, [local], libraries, env)
+                selected = prepare_candidate(entry, [local], libraries, env, version_json)
             except (subprocess.CalledProcessError, RuntimeError, OSError, ValueError, KeyError) as error:
                 print(f"Локальные данные Minecraft неполные; загружаю официальные файлы Mojang: {error}")
         if not selected:
             official = WORK / "minecraft"
-            download_official_game(entry, official)
-            selected = prepare_candidate(entry, [official], libraries, env)
+            download_official_game(entry, official, version_json)
+            selected = prepare_candidate(entry, [official], libraries, env, version_json)
 
         version_id, out, schema = selected
         print(f"Выбрана совместимая версия Minecraft {version_id}; resource schema={schema}.")
