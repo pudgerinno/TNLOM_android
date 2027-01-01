@@ -2041,6 +2041,31 @@ public class LauncherActivity extends Activity {
             }
         }
 
+        ModPackageInfo importedMod = null;
+        if (dir.equals(modsDir())) {
+            importedMod = inspectModPackage(part);
+            if (importedMod.error != null) {
+                part.delete();
+                toast("Мод не совместим: " + importedMod.error);
+                return;
+            }
+            // Horizon resolves the package by manifest id and expects <id>.hmod.
+            String canonicalName = importedMod.id + ".hmod";
+            File canonicalPart = new File(dir, canonicalName + ".part");
+            if (!canonicalPart.equals(part)) {
+                if (canonicalPart.exists()) delete(canonicalPart);
+                if (!part.renameTo(canonicalPart)) {
+                    part.delete();
+                    toast("Не удалось переименовать пакет в " + canonicalName);
+                    return;
+                }
+                part = canonicalPart;
+            }
+            name = canonicalName;
+            target = new File(dir, name);
+            backup = new File(dir, name + ".previous");
+        }
+
         if (backup.exists()) {
             if (target.exists()) delete(backup);
             else if (!backup.renameTo(target)) {
@@ -2060,15 +2085,27 @@ public class LauncherActivity extends Activity {
             toast("Не удалось сохранить " + name);
             return;
         }
+        if (importedMod != null) {
+            try {
+                Catalog.setEnabled(new File(getFilesDir(), "game"), importedMod.id, true);
+            } catch (IOException e) {
+                delete(target);
+                if (backup.exists()) backup.renameTo(target);
+                toast("Файл сохранён, но не удалось включить мод: " + e.getMessage());
+                return;
+            }
+        }
         delete(backup);
         show(after);
-        toast(name + " добавлен. " + done);
+        toast(importedMod == null
+                ? name + " добавлен. " + done
+                : importedMod.name + " добавлен как " + name + " и включён. Перезапусти игру.");
     }
 
     @Override
     protected void onActivityResult(int request, int result, Intent data) {
         if (request == PICK_MOD && result == RESULT_OK && data != null && data.getData() != null) {
-            addPackage(data.getData(), modsDir(), ".hmod", MODS, "Включи его в игре: Options → Mods.");
+            addPackage(data.getData(), modsDir(), ".hmod", MODS, "Мод будет включён автоматически.");
             return;
         }
         if (request == PICK_PACK && result == RESULT_OK && data != null && data.getData() != null) {
