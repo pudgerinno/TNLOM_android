@@ -1845,24 +1845,24 @@ public class LauncherActivity extends Activity {
         }
     }
 
-    /** The home-screen mark reuses the same artwork as the adaptive launcher icon. */
+    /** Draws the same vector mark used by Android's adaptive launcher icon. */
     private static final class LogoView extends View {
-        private final Bitmap mark;
-        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+        private final Drawable mark;
 
         LogoView(Context context, boolean winter) {
             super(context);
-            mark = BitmapFactory.decodeResource(context.getResources(), R.drawable.horizon_brand);
+            mark = context.getDrawable(R.drawable.ic_launcher_foreground);
         }
 
         @Override
         protected void onDraw(Canvas canvas) {
             super.onDraw(canvas);
             if (mark == null) return;
-            float size = Math.min(getWidth(), getHeight());
-            float left = (getWidth() - size) / 2f;
-            float top = (getHeight() - size) / 2f;
-            canvas.drawBitmap(mark, null, new android.graphics.RectF(left, top, left + size, top + size), paint);
+            int size = Math.min(getWidth(), getHeight());
+            int left = (getWidth() - size) / 2;
+            int top = (getHeight() - size) / 2;
+            mark.setBounds(left, top, left + size, top + size);
+            mark.draw(canvas);
         }
     }
 
