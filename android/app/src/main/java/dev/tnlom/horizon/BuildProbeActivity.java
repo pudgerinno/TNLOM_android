@@ -7,7 +7,10 @@ import android.net.Uri;
 import android.database.Cursor;
 import android.provider.DocumentsContract;
 import android.graphics.Color;
+import android.content.res.ColorStateList;
 import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
@@ -15,9 +18,11 @@ import android.content.pm.PackageManager;
 import android.provider.Settings;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.View;
 import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.LinearLayout;
+import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
@@ -51,10 +56,29 @@ public class BuildProbeActivity extends Activity {
     private static final String PACKAGE_URL =
             "https://github.com/pudgerinno/TNLOM_android/releases/download/toolchain/toolchain-aarch64.tar.gz";
 
+    private static final int BG = Color.rgb(8, 13, 20);
+    private static final int SURFACE = Color.rgb(17, 30, 44);
+    private static final int SURFACE_ALT = Color.rgb(10, 18, 28);
+    private static final int BORDER = Color.rgb(36, 57, 76);
+    private static final int TEXT = Color.rgb(241, 246, 252);
+    private static final int MUTED = Color.rgb(145, 164, 184);
+    private static final int MINT = Color.rgb(85, 230, 193);
+    private static final int LILAC = Color.rgb(138, 140, 255);
+    private static final int AMBER = Color.rgb(255, 195, 91);
+    private static final int RED = Color.rgb(255, 112, 126);
+
     private TextView out;
+    private TextView stateLabel;
+    private TextView projectLabel;
+    private ProgressBar busyIndicator;
+    private ScrollView logScroll;
+    private TextView logToggle;
     private Button run;
     private Button buildProject;
     private Button prepareResources;
+    private Button chooseProject;
+    private Button exportProject;
+    private boolean logsExpanded = true;
     private Uri projectTree;
     private File lastArtifact;
     private boolean working;
@@ -71,69 +95,190 @@ public class BuildProbeActivity extends Activity {
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
-        int pad = (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 16, getResources().getDisplayMetrics());
+        getWindow().setStatusBarColor(BG);
+        getWindow().setNavigationBarColor(BG);
+        getWindow().getDecorView().setSystemUiVisibility(0);
+
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(Color.parseColor("#0f1117"));
-        root.setPadding(pad, pad * 2, pad, pad);
-        TextView title = new TextView(this);
-        title.setText("Rust / Cargo Builder");
-        title.setTextColor(Color.WHITE);
-        title.setTextSize(20);
-        title.setTypeface(Typeface.DEFAULT_BOLD);
-        root.addView(title);
-        TextView note = new TextView(this);
-        note.setText("Проверяет локальный Rust/Cargo toolchain и позволяет собрать выбранный Cargo-проект "
-                + "в Android arm64. Это пока сборка Rust-библиотеки: упаковка в формат модов Horizon требует SDK/ABI модов.");
-        note.setTextColor(Color.parseColor("#9aa3b2"));
-        note.setPadding(0, pad / 2, 0, pad / 2);
-        root.addView(note);
-        run = new Button(this);
-        run.setText("Проверить Rust и Cargo");
+        root.setBackgroundColor(BG);
+
+        LinearLayout toolbar = new LinearLayout(this);
+        toolbar.setOrientation(LinearLayout.HORIZONTAL);
+        toolbar.setGravity(Gravity.CENTER_VERTICAL);
+        toolbar.setPadding(dp(18), dp(10), dp(18), dp(8));
+        TextView back = text("‹", 31, TEXT, false);
+        back.setGravity(Gravity.CENTER);
+        back.setBackground(ripple(surface(0xFF111E2C, BORDER, 14), 14));
+        toolbar.addView(back, new LinearLayout.LayoutParams(dp(46), dp(42)));
+        back.setOnClickListener(v -> finish());
+        LinearLayout brand = new LinearLayout(this);
+        brand.setOrientation(LinearLayout.VERTICAL);
+        brand.setPadding(dp(12), 0, 0, 0);
+        brand.addView(text("TNLOM  /  DEVELOPER", 10, MINT, true));
+        brand.addView(text("Workspace", 15, TEXT, true));
+        toolbar.addView(brand, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        TextView arm = text("ARM64", 10, MINT, true);
+        arm.setPadding(dp(10), dp(7), dp(10), dp(7));
+        arm.setBackground(surface(0x1F55E6C1, 0x6655E6C1, 30));
+        toolbar.addView(arm);
+        root.addView(toolbar);
+
+        ScrollView page = new ScrollView(this);
+        page.setFillViewport(false);
+        page.setClipToPadding(false);
+        page.setVerticalScrollBarEnabled(false);
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(dp(18), dp(14), dp(18), dp(30));
+        page.addView(content);
+        root.addView(page, new LinearLayout.LayoutParams(-1, 0, 1f));
+
+        content.addView(text("BUILD  /  TOOLCHAIN", 10, MINT, true));
+        add(content, text("Rust / Cargo Builder", 29, TEXT, true), -2, 8);
+        TextView intro = text("Проверь среду, подготовь ресурсы Horizon или собери собственный Cargo-проект прямо на устройстве.",
+                14, MUTED, false);
+        intro.setLineSpacing(dp(3), 1.08f);
+        add(content, intro, -2, 8);
+
+        LinearLayout statusCard = panel();
+        LinearLayout statusRow = new LinearLayout(this);
+        statusRow.setGravity(Gravity.CENTER_VERTICAL);
+        View statusDot = new View(this);
+        statusDot.setBackground(surface(MINT, 0, 20));
+        statusRow.addView(statusDot, new LinearLayout.LayoutParams(dp(9), dp(9)));
+        stateLabel = text("Ожидает запуска", 14, TEXT, true);
+        LinearLayout statusWords = new LinearLayout(this);
+        statusWords.setOrientation(LinearLayout.VERTICAL);
+        statusWords.setPadding(dp(11), 0, 0, 0);
+        statusWords.addView(text("СОСТОЯНИЕ СРЕДЫ", 9, MUTED, true));
+        statusWords.addView(stateLabel);
+        statusRow.addView(statusWords, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        statusCard.addView(statusRow);
+        busyIndicator = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        busyIndicator.setIndeterminate(true);
+        busyIndicator.setIndeterminateTintList(ColorStateList.valueOf(MINT));
+        busyIndicator.setVisibility(View.GONE);
+        LinearLayout.LayoutParams progressParams = new LinearLayout.LayoutParams(-1, dp(3));
+        progressParams.topMargin = dp(14);
+        statusCard.addView(busyIndicator, progressParams);
+        addPanel(content, statusCard);
+
+        LinearLayout verifyCard = panel();
+        add(verifyCard, text("01  /  СИСТЕМА", 10, LILAC, true), -2, 0);
+        add(verifyCard, text("Проверить Rust и Cargo", 18, TEXT, true), -2, 7);
+        TextView verifyNote = text("Установит встроенный ARM64 toolchain при первом запуске, затем проверит Rust, Cargo и пробную сборку .so.",
+                12, MUTED, false);
+        verifyNote.setLineSpacing(dp(2), 1.06f);
+        add(verifyCard, verifyNote, -2, 5);
+        run = primaryButton("Проверить среду");
         run.setOnClickListener(v -> start());
-        root.addView(run);
-        prepareResources = new Button(this);
-        prepareResources.setText("Подготовить ресурсы для этого APK");
+        add(verifyCard, run, dp(52), 13);
+        addPanel(content, verifyCard);
+
+        LinearLayout resourceCard = panel();
+        add(resourceCard, text("02  /  HORIZON", 10, MINT, true), -2, 0);
+        add(resourceCard, text("Подготовить игровые ресурсы", 18, TEXT, true), -2, 7);
+        TextView resourceNote = text("Подготовщик использует точный commit Horizon из этого APK. Сначала ищет локальные файлы Minecraft, а при их отсутствии загружает оригинальные данные Mojang.",
+                12, MUTED, false);
+        resourceNote.setLineSpacing(dp(2), 1.06f);
+        add(resourceCard, resourceNote, -2, 5);
+        prepareResources = primaryButton("Подготовить ресурсы");
         prepareResources.setOnClickListener(v -> confirmPrepareResources());
-        root.addView(prepareResources);
-        TextView resourcesNote = new TextView(this);
-        resourcesNote.setText("Ресурсы готовятся на телефоне для точного commit Horizon из APK. "
-                + "Будут использованы локальные файлы Minecraft, а при их отсутствии — официальные загрузки Mojang. "
-                + "Нужны интернет и несколько гигабайт свободного места.");
-        resourcesNote.setTextColor(Color.parseColor("#9aa3b2"));
-        resourcesNote.setPadding(0, pad / 2, 0, pad / 2);
-        root.addView(resourcesNote);
-        Button choose = new Button(this);
-        choose.setText("Выбрать папку Cargo-проекта");
-        choose.setOnClickListener(v -> {
+        add(resourceCard, prepareResources, dp(52), 13);
+        add(resourceCard, text("Нужны интернет и около 4 ГБ свободного места. Игровые файлы останутся на телефоне.",
+                11, MUTED, false), -2, 9);
+        addPanel(content, resourceCard);
+
+        LinearLayout projectCard = panel();
+        add(projectCard, text("03  /  ТВОЙ ПРОЕКТ", 10, LILAC, true), -2, 0);
+        add(projectCard, text("Сборка Cargo-проекта", 18, TEXT, true), -2, 7);
+        TextView projectNote = text("Выбери папку с Cargo.toml. Исходники будут скопированы в защищённое хранилище приложения, а release-сборка выполнится для Android arm64.",
+                12, MUTED, false);
+        projectNote.setLineSpacing(dp(2), 1.06f);
+        add(projectCard, projectNote, -2, 5);
+
+        LinearLayout projectInfo = new LinearLayout(this);
+        projectInfo.setOrientation(LinearLayout.VERTICAL);
+        projectInfo.setPadding(dp(12), dp(11), dp(12), dp(11));
+        projectInfo.setBackground(surface(SURFACE_ALT, BORDER, 12));
+        projectInfo.addView(text("ВЫБРАННАЯ ПАПКА", 9, MUTED, true));
+        projectLabel = text("Папка Cargo-проекта не выбрана", 12, TEXT, true);
+        add(projectInfo, projectLabel, -2, 4);
+        add(projectCard, projectInfo, -2, 12);
+
+        chooseProject = secondaryButton("Выбрать папку проекта");
+        chooseProject.setOnClickListener(v -> {
             Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
             i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
             startActivityForResult(i, PICK_PROJECT);
         });
-        root.addView(choose);
-        buildProject = new Button(this);
-        buildProject.setText("Собрать выбранный Cargo-проект");
+        add(projectCard, chooseProject, dp(50), 10);
+
+        buildProject = primaryButton("Собрать release .so");
         buildProject.setEnabled(false);
+        buildProject.setAlpha(0.42f);
         buildProject.setOnClickListener(v -> buildSelected());
-        root.addView(buildProject);
-        Button export = new Button(this);
-        export.setText("Сохранить собранную .so");
-        export.setOnClickListener(v -> exportArtifact());
-        root.addView(export);
-        out = new TextView(this);
+        add(projectCard, buildProject, dp(52), 9);
+
+        exportProject = secondaryButton("Экспортировать собранную .so");
+        exportProject.setEnabled(false);
+        exportProject.setAlpha(0.42f);
+        exportProject.setOnClickListener(v -> exportArtifact());
+        add(projectCard, exportProject, dp(50), 9);
+        TextView limitation = text("Важно: .so — это нативная библиотека, не готовый мод .hmod. Для загрузки модов нужен подтверждённый SDK/ABI Horizon.",
+                11, MUTED, false);
+        limitation.setLineSpacing(dp(2), 1.05f);
+        add(projectCard, limitation, -2, 10);
+        addPanel(content, projectCard);
+
+        LinearLayout logsCard = panel();
+        LinearLayout logHeader = new LinearLayout(this);
+        logHeader.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout logTitles = new LinearLayout(this);
+        logTitles.setOrientation(LinearLayout.VERTICAL);
+        logTitles.addView(text("OUTPUT", 9, MINT, true));
+        logTitles.addView(text("Журнал операций", 16, TEXT, true));
+        logHeader.addView(logTitles, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        logToggle = text("Скрыть", 11, MINT, true);
+        logToggle.setPadding(dp(10), dp(7), dp(10), dp(7));
+        logToggle.setBackground(surface(0x1F55E6C1, 0x5555E6C1, 20));
+        logToggle.setOnClickListener(v -> setLogsExpanded(!logsExpanded));
+        logHeader.addView(logToggle);
+        logsCard.addView(logHeader);
+
+        logScroll = new ScrollView(this);
+        logScroll.setFillViewport(false);
+        logScroll.setVerticalScrollBarEnabled(true);
+        logScroll.setBackground(surface(0xFF070C13, 0xFF1F3040, 14));
+        out = text("Журнал пуст. Запусти проверку или подготовку ресурсов.", 11, 0xFFD4E1EE, false);
         out.setTypeface(Typeface.MONOSPACE);
-        out.setTextSize(12);
-        out.setTextColor(Color.parseColor("#d6dbe5"));
         out.setTextIsSelectable(true);
-        ScrollView scroll = new ScrollView(this);
-        scroll.addView(out);
-        root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1f));
+        out.setPadding(dp(12), dp(12), dp(12), dp(12));
+        out.setLineSpacing(dp(2), 1.0f);
+        logScroll.addView(out);
+        LinearLayout.LayoutParams logParams = new LinearLayout.LayoutParams(-1, dp(248));
+        logParams.topMargin = dp(13);
+        logsCard.addView(logScroll, logParams);
+        addPanel(content, logsCard);
+
         setContentView(root);
+
         String savedTree = getPreferences(MODE_PRIVATE).getString("cargo_project_tree", null);
         if (savedTree != null) {
             projectTree = Uri.parse(savedTree);
             buildProject.setEnabled(true);
+            buildProject.setAlpha(1f);
+            projectLabel.setText("Папка проекта сохранена");
         }
+        if (lastArtifact != null && lastArtifact.isFile()) {
+            exportProject.setEnabled(true);
+            exportProject.setAlpha(1f);
+        }
+
         File old = new File(getFilesDir(), "build-probe.log");
         if (old.isFile()) {
             try (InputStream in = new java.io.FileInputStream(old)) {
@@ -141,7 +286,9 @@ public class BuildProbeActivity extends Activity {
                 byte[] buf = new byte[4096];
                 int n;
                 while ((n = in.read(buf)) > 0) bytes.write(buf, 0, n);
-                out.setText(new String(bytes.toByteArray(), StandardCharsets.UTF_8));
+                String savedLog = new String(bytes.toByteArray(), StandardCharsets.UTF_8);
+                out.setText(savedLog);
+                setStateFromLog(savedLog);
             } catch (IOException ignored) {
             }
         }
@@ -151,6 +298,133 @@ public class BuildProbeActivity extends Activity {
         }
     }
 
+    private int dp(float value) {
+        return Math.round(value * getResources().getDisplayMetrics().density);
+    }
+
+    private TextView text(String value, int sizeSp, int color, boolean bold) {
+        TextView view = new TextView(this);
+        view.setText(value);
+        view.setTextSize(sizeSp);
+        view.setTextColor(color);
+        view.setIncludeFontPadding(false);
+        if (bold) view.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        return view;
+    }
+
+    private GradientDrawable surface(int fill, int stroke, int radiusDp) {
+        GradientDrawable shape = new GradientDrawable();
+        shape.setColor(fill);
+        shape.setCornerRadius(dp(radiusDp));
+        if (stroke != 0) shape.setStroke(dp(1), stroke);
+        return shape;
+    }
+
+    private android.graphics.drawable.Drawable ripple(GradientDrawable fill, int radiusDp) {
+        return new RippleDrawable(ColorStateList.valueOf(0x35FFFFFF), fill,
+                surface(0xFFFFFFFF, 0, radiusDp));
+    }
+
+    private LinearLayout panel() {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(16), dp(16), dp(16), dp(16));
+        card.setBackground(surface(SURFACE, BORDER, 20));
+        return card;
+    }
+
+    private void addPanel(LinearLayout parent, LinearLayout card) {
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
+        params.topMargin = dp(14);
+        parent.addView(card, params);
+    }
+
+    private void add(LinearLayout parent, View child, int height, int topMargin) {
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, height);
+        params.topMargin = dp(topMargin);
+        parent.addView(child, params);
+    }
+
+    private Button primaryButton(String value) {
+        Button button = new Button(this);
+        button.setText(value);
+        button.setTextSize(14);
+        button.setTextColor(Color.rgb(5, 23, 24));
+        button.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        button.setAllCaps(false);
+        button.setGravity(Gravity.CENTER);
+        button.setPadding(dp(12), 0, dp(12), 0);
+        button.setStateListAnimator(null);
+        GradientDrawable fill = new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
+                new int[] {MINT, LILAC});
+        fill.setCornerRadius(dp(15));
+        button.setBackground(ripple(fill, 15));
+        return button;
+    }
+
+    private Button secondaryButton(String value) {
+        Button button = new Button(this);
+        button.setText(value);
+        button.setTextSize(14);
+        button.setTextColor(TEXT);
+        button.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        button.setAllCaps(false);
+        button.setGravity(Gravity.CENTER);
+        button.setPadding(dp(12), 0, dp(12), 0);
+        button.setStateListAnimator(null);
+        button.setBackground(ripple(surface(SURFACE_ALT, BORDER, 15), 15));
+        return button;
+    }
+
+    private void setLogsExpanded(boolean expanded) {
+        logsExpanded = expanded;
+        logScroll.setVisibility(expanded ? View.VISIBLE : View.GONE);
+        logToggle.setText(expanded ? "Скрыть" : "Показать");
+    }
+
+    private void setState(String value, int color) {
+        if (stateLabel == null) return;
+        stateLabel.setText(value);
+        stateLabel.setTextColor(color);
+    }
+
+    private void setStateFromLog(String value) {
+        String lower = value.toLowerCase(java.util.Locale.ROOT);
+        if (lower.contains("ошибка") || lower.contains("error:") || lower.contains("failed")
+                || lower.contains("permission denied")) {
+            setState("Найдена ошибка — смотри журнал", RED);
+        } else if (lower.contains("готово:") || lower.contains("готово") || lower.contains("экспортировано")) {
+            setState("Операция завершена", MINT);
+        }
+    }
+
+    private void setBusy(boolean busy, String label) {
+        working = busy;
+        if (busyIndicator != null) busyIndicator.setVisibility(busy ? View.VISIBLE : View.GONE);
+        setState(label, busy ? MINT : TEXT);
+        if (run != null) run.setEnabled(!busy);
+        if (prepareResources != null) prepareResources.setEnabled(!busy);
+        if (chooseProject != null) chooseProject.setEnabled(!busy);
+        if (buildProject != null) buildProject.setEnabled(!busy && projectTree != null);
+        if (exportProject != null) exportProject.setEnabled(!busy && lastArtifact != null && lastArtifact.isFile());
+    }
+
+    private void updateProjectUi() {
+        if (projectLabel != null) {
+            projectLabel.setText(projectTree == null ? "Папка Cargo-проекта не выбрана"
+                    : "Папка проекта подключена и сохранена");
+        }
+        if (buildProject != null) {
+            boolean enabled = projectTree != null && !working;
+            buildProject.setEnabled(enabled);
+            buildProject.setAlpha(enabled ? 1f : 0.42f);
+        }
+        if (exportProject != null) {
+            boolean enabled = lastArtifact != null && lastArtifact.isFile() && !working;
+            exportProject.setEnabled(enabled);
+            exportProject.setAlpha(enabled ? 1f : 0.42f);
+        }
+    }
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
@@ -171,7 +445,7 @@ public class BuildProbeActivity extends Activity {
             int flags = data.getFlags() & (Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
             try { getContentResolver().takePersistableUriPermission(projectTree, flags); } catch (Exception ignored) {}
             getPreferences(MODE_PRIVATE).edit().putString("cargo_project_tree", projectTree.toString()).apply();
-            buildProject.setEnabled(true);
+            updateProjectUi();
             log("Выбрана папка проекта: " + projectTree);
         }
     }
@@ -215,11 +489,8 @@ public class BuildProbeActivity extends Activity {
             log("Подготовка ресурсов уже выполняется в другом окне приложения. Дождись её завершения.");
             return;
         }
-        working = true;
+        setBusy(true, "Подготавливаю ресурсы Horizon…");
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        run.setEnabled(false);
-        prepareResources.setEnabled(false);
-        buildProject.setEnabled(false);
         out.setText("");
         new File(getFilesDir(), "build-probe.log").delete();
         new Thread(() -> {
@@ -233,11 +504,9 @@ public class BuildProbeActivity extends Activity {
             } finally {
                 RESOURCE_PREPARATION_RUNNING.set(false);
                 runOnUiThread(() -> {
-                    working = false;
+                    setBusy(false, "Подготовка завершена");
+                    updateProjectUi();
                     getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-                    run.setEnabled(true);
-                    prepareResources.setEnabled(true);
-                    buildProject.setEnabled(projectTree != null);
                 });
             }
         }, "horizon-resource-preparation").start();
@@ -412,10 +681,7 @@ public class BuildProbeActivity extends Activity {
 
     private void buildSelected() {
         if (working || projectTree == null) return;
-        working = true;
-        run.setEnabled(false);
-        prepareResources.setEnabled(false);
-        buildProject.setEnabled(false);
+        setBusy(true, "Собираю Cargo-проект…");
         out.setText("");
         new Thread(() -> {
             try {
@@ -459,17 +725,19 @@ public class BuildProbeActivity extends Activity {
                 log("Cargo build завершился успешно.");
                 log("Артефакты: " + target.getAbsolutePath() + "/release/");
                 lastArtifact = findSharedLibrary(new File(target, "release"));
-                if (lastArtifact != null) log("Найдена библиотека для экспорта: " + lastArtifact.getName());
-                else log("В release не найдена .so. Проверь crate-type = [\"cdylib\"] в Cargo.toml.");
+                if (lastArtifact != null) {
+                    log("Найдена библиотека для экспорта: " + lastArtifact.getName());
+                    runOnUiThread(this::updateProjectUi);
+                } else {
+                    log("В release не найдена .so. Проверь crate-type = [\"cdylib\"] в Cargo.toml.");
+                }
                 log("ПРИМЕЧАНИЕ: .so пока не упаковывается в .hmod и не загружается в Horizon.");
             } catch (Throwable e) {
                 log("ОШИБКА: " + e);
             } finally {
                 runOnUiThread(() -> {
-                    working = false;
-                    run.setEnabled(true);
-                    prepareResources.setEnabled(true);
-                    buildProject.setEnabled(projectTree != null);
+                    setBusy(false, "Сборка завершена");
+                    updateProjectUi();
                 });
             }
         }, "cargo-project-build").start();
@@ -581,23 +849,20 @@ public class BuildProbeActivity extends Activity {
 
     private void start() {
         if (working) return;
-        working = true;
-        run.setEnabled(false);
-        prepareResources.setEnabled(false);
-        buildProject.setEnabled(false);
+        setBusy(true, "Проверяю Rust и Cargo…");
         out.setText("");
+        new File(getFilesDir(), "build-probe.log").delete();
         new Thread(() -> {
             try {
                 probe();
             } catch (Throwable e) {
                 log("ОШИБКА: " + e);
+            } finally {
+                runOnUiThread(() -> {
+                    setBusy(false, "Проверка завершена");
+                    updateProjectUi();
+                });
             }
-            runOnUiThread(() -> {
-                working = false;
-                run.setEnabled(true);
-                prepareResources.setEnabled(true);
-                buildProject.setEnabled(projectTree != null);
-            });
         }, "build-probe").start();
     }
 
@@ -606,10 +871,13 @@ public class BuildProbeActivity extends Activity {
         runOnUiThread(() -> {
             if (out == null) return;
             String current = out.getText().toString();
+            if (current.startsWith("Журнал пуст.")) current = "";
             if (current.length() + message.length() > MAX_LOG_CHARS) {
                 current = current.substring(Math.max(0, current.length() - MAX_LOG_CHARS / 2));
             }
             out.setText(current + message);
+            if (logScroll != null) logScroll.post(() -> logScroll.fullScroll(View.FOCUS_DOWN));
+            setStateFromLog(message);
         });
         File logFile = new File(getFilesDir(), "build-probe.log");
         byte[] bytes = message.getBytes(StandardCharsets.UTF_8);
