@@ -526,7 +526,6 @@ public class BuildProbeActivity extends Activity {
                     + files.getUsableSpace() / (1L << 30) + " ГБ.");
         }
         File usr = ensureResourceToolchain(files);
-        installProcSelfExeShim(usr);
         File javaHome = new File(usr, "lib/jvm/java-25-openjdk");
         if (!new File(javaHome, "bin/javac").isFile() || !new File(javaHome, "bin/java").isFile()) {
             throw new IOException("В пакете toolchain нет полного JDK 25. Обнови workflow Build toolchain package.");
