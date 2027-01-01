@@ -73,6 +73,59 @@ def re_full_commit(value):
     )
 
 
+def copy_tree_with_progress(source, destination):
+    """Copy prepared Horizon resources while reporting byte/file progress to the Android UI."""
+    source = Path(source)
+    destination = Path(destination)
+    files = []
+    directories = []
+    for root, dirnames, filenames in os.walk(source):
+        root_path = Path(root)
+        directories.extend(root_path / name for name in dirnames)
+        for name in filenames:
+            if name == ".horizon-prepare.lock":
+                continue
+            path = root_path / name
+            if path.is_file():
+                files.append(path)
+
+    total_files = len(files)
+    total_bytes = sum(path.stat().st_size for path in files)
+    destination.mkdir(parents=True, exist_ok=False)
+    for directory in sorted(directories, key=lambda item: len(item.parts)):
+        (destination / directory.relative_to(source)).mkdir(parents=True, exist_ok=True)
+
+    def report(files_done, bytes_done, force=False):
+        nonlocal last_report
+        now = time.monotonic()
+        if force or now - last_report >= 0.35:
+            print(
+                f"TNLOM_COPY_PROGRESS|{files_done}|{total_files}|{bytes_done}|{total_bytes}",
+                flush=True,
+            )
+            last_report = now
+
+    copied_files = 0
+    copied_bytes = 0
+    last_report = 0.0
+    report(0, 0, force=True)
+    for source_file in files:
+        relative = source_file.relative_to(source)
+        target_file = destination / relative
+        target_file.parent.mkdir(parents=True, exist_ok=True)
+        with source_file.open("rb") as src, target_file.open("wb") as dst:
+            while True:
+                block = src.read(1 << 20)
+                if not block:
+                    break
+                dst.write(block)
+                copied_bytes += len(block)
+                report(copied_files, copied_bytes)
+        copied_files += 1
+        report(copied_files, copied_bytes)
+    report(total_files, total_bytes, force=True)
+
+
 def find_prepared_install(shared, expected_commit, expected_schema, expected_version=None):
     """Find a complete resource tree already installed at /sdcard/Horizon/<version>.
 
@@ -650,8 +703,7 @@ def main():
             else:
                 marker_backup.replace(marker)
         shutil.rmtree(staging, ignore_errors=True)
-        shutil.copytree(out, staging, copy_function=shutil.copyfile,
-                        ignore=shutil.ignore_patterns(".horizon-prepare.lock"))
+        copy_tree_with_progress(out, staging)
         if not (staging / "horizon-resources.json").is_file():
             raise RuntimeError("В подготовленных ресурсах отсутствует horizon-resources.json")
         current = SHARED / "current-version.txt"
