@@ -42,12 +42,12 @@ class MarkerFormatTests(unittest.TestCase):
         value = "c" * 40
         serialized = prepare_on_phone.marker_contents(value)
         self.assertEqual(serialized, value + "\n")
-        self.assertFalse(serialized.endswith("\\\\n"))
+        self.assertFalse(serialized.endswith("\\n"))
 
     def test_legacy_literal_backslash_n_marker_is_accepted(self):
         value = "c" * 40
         self.assertEqual(
-            prepare_on_phone.normalize_marker_text(value + "\\\\n"),
+            prepare_on_phone.normalize_marker_text(value + "\\n"),
             value,
         )
 
