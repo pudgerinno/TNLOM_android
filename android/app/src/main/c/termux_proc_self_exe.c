@@ -44,7 +44,7 @@ ssize_t readlink(const char *path, char *buffer, size_t buffer_size) {
 }
 
 ssize_t readlinkat(int dirfd, const char *path, char *buffer, size_t buffer_size) {
-    if (dirfd == AT_FDCWD && is_self_exe_path(path)) {
+    if (is_self_exe_path(path)) {
         ssize_t result = copy_real_executable_path(buffer, buffer_size);
         if (result >= 0) return result;
     }
