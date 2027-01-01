@@ -319,7 +319,19 @@ def download_horizon_source(commit_ref):
     return full_commit
 
 
-def prepare_candidate(version_entry, mc_dirs, libraries, env, version_json):
+def validate_resource_schema(version_id, metadata_path, expected_schema, actual_commit):
+    resource_meta = json.loads(Path(metadata_path).read_text(encoding="utf-8"))
+    schema = resource_meta.get("schema")
+    if type(schema) is not int or schema != expected_schema:
+        raise RuntimeError(
+            f"У ресурсов Minecraft {version_id} schema={schema!r}, "
+            f"ожидалась schema={expected_schema} для Horizon {actual_commit}"
+        )
+    return schema
+
+
+def prepare_candidate(version_entry, mc_dirs, libraries, env, version_json,
+                      expected_schema, actual_commit):
     version_id = version_entry["id"]
     version_json = Path(version_json)
     meta = json.loads(version_json.read_text(encoding="utf-8"))
@@ -363,13 +375,9 @@ def prepare_candidate(version_entry, mc_dirs, libraries, env, version_json):
     metadata_path = out / "horizon-resources.json"
     if not metadata_path.is_file():
         raise RuntimeError(f"Horizon не создал horizon-resources.json для Minecraft {version_id}")
-    resource_meta = json.loads(metadata_path.read_text(encoding="utf-8"))
-    schema = resource_meta.get("schema")
-    if not isinstance(schema, int) or schema != expected_schema:
-        raise RuntimeError(
-            f"У ресурсов Minecraft {version_id} schema={schema!r}, "
-            f"ожидалась schema={expected_schema} для Horizon {actual_commit}"
-        )
+    schema = validate_resource_schema(
+        version_id, metadata_path, expected_schema, actual_commit
+    )
     return version_id, out, schema
 
 
@@ -475,13 +483,17 @@ def main():
         if local:
             print(f"Использую локальные файлы Minecraft: {local}")
             try:
-                selected = prepare_candidate(entry, [local], libraries, env, version_json)
+                selected = prepare_candidate(
+                    entry, [local], libraries, env, version_json, expected_schema, actual_commit
+                )
             except (subprocess.CalledProcessError, RuntimeError, OSError, ValueError, KeyError) as error:
                 print(f"Локальные данные Minecraft неполные; загружаю официальные файлы Mojang: {error}")
         if not selected:
             official = WORK / "minecraft"
             download_official_game(entry, official, version_json)
-            selected = prepare_candidate(entry, [official], libraries, env, version_json)
+            selected = prepare_candidate(
+                entry, [official], libraries, env, version_json, expected_schema, actual_commit
+            )
 
         version_id, out, schema = selected
         print(f"Выбрана совместимая версия Minecraft {version_id}; resource schema={schema}.")
