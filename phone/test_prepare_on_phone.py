@@ -37,6 +37,40 @@ class PinnedManifestTests(unittest.TestCase):
             prepare_on_phone.pinned_version_manifest_url("26.4.1", "not-a-sha1")
 
 
+class ResourceSchemaTests(unittest.TestCase):
+    def test_pinned_schema_is_accepted(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            metadata = Path(temp_dir) / "horizon-resources.json"
+            metadata.write_text('{"schema":7}', encoding="utf-8")
+            self.assertEqual(
+                prepare_on_phone.validate_resource_schema(
+                    "26.4.1", metadata, 7, "c" * 40
+                ),
+                7,
+            )
+
+    def test_schema_mismatch_reports_expected_schema_and_commit(self):
+        commit = "c" * 40
+        with tempfile.TemporaryDirectory() as temp_dir:
+            metadata = Path(temp_dir) / "horizon-resources.json"
+            metadata.write_text('{"schema":6}', encoding="utf-8")
+            with self.assertRaisesRegex(
+                RuntimeError, f"ожидалась schema=7 для Horizon {commit}"
+            ):
+                prepare_on_phone.validate_resource_schema(
+                    "26.4.1", metadata, 7, commit
+                )
+
+    def test_boolean_is_not_accepted_as_an_integer_schema(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            metadata = Path(temp_dir) / "horizon-resources.json"
+            metadata.write_text('{"schema":true}', encoding="utf-8")
+            with self.assertRaises(RuntimeError):
+                prepare_on_phone.validate_resource_schema(
+                    "26.4.1", metadata, 1, "c" * 40
+                )
+
+
 class FetchConcurrencyTests(unittest.TestCase):
     def test_parallel_downloads_to_same_target_use_isolated_temp_files(self):
         payload = b"same asset requested by several activities" * 2048
