@@ -231,126 +231,128 @@ final class Catalog {
      * Supplements the small reviewed Horizon registry with version-matched resource packs from Modrinth.
      * Many packs use compatibility tags such as 26.4.x rather than listing every patch separately.
      */
+    /**
+     * Returns the complete first page of compatible Modrinth resource packs.
+     * Do not fetch each project's versions here: doing so turns one catalogue page into
+     * dozens of network calls and silently truncates the result on slow connections.
+     * Resolve the selected project's release only when the player presses Install.
+     */
     static List<Project> fetchModrinthResourcePacks(String gameVersion, String query)
             throws IOException, JSONException {
         if (gameVersion == null || !gameVersion.matches("[0-9A-Za-z._-]{1,32}")) {
             return new ArrayList<>();
         }
-        List<String> compatibleTags = compatibleGameVersionTags(gameVersion);
         JSONArray versionFacet = new JSONArray();
-        for (String tag : compatibleTags) versionFacet.put("versions:" + tag);
+        for (String tag : compatibleGameVersionTags(gameVersion)) {
+            versionFacet.put("versions:" + tag);
+        }
         JSONArray facets = new JSONArray()
                 .put(new JSONArray().put("project_type:resourcepack"))
                 .put(versionFacet);
         StringBuilder searchUrl = new StringBuilder(MODRINTH)
                 .append("/search?facets=")
                 .append(encode(facets.toString()))
-                .append("&index=downloads&limit=48&offset=0");
+                .append("&index=downloads&limit=100&offset=0");
         if (query != null && !query.trim().isEmpty()) {
             searchUrl.append("&query=").append(encode(query.trim()));
         }
-        JSONObject search = getJson(searchUrl.toString(), 8L << 20);
+        JSONObject search = getJson(searchUrl.toString(), 12L << 20);
         JSONArray hits = search.optJSONArray("hits");
-        if (hits == null || hits.length() == 0) return new ArrayList<>();
+        List<Project> result = new ArrayList<>();
+        for (int i = 0; hits != null && i < hits.length(); i++) {
+            JSONObject hit = hits.optJSONObject(i);
+            if (hit == null || !"resourcepack".equals(hit.optString("project_type"))) continue;
+            String projectId = hit.optString("project_id");
+            if (!projectId.matches("[A-Za-z0-9]{1,64}")) continue;
 
-        ExecutorService workers = Executors.newFixedThreadPool(4);
-        List<Future<Project>> pending = new ArrayList<>();
-        try {
-            for (int i = 0; i < hits.length(); i++) {
-                JSONObject hit = hits.optJSONObject(i);
-                if (hit == null) continue;
-                final JSONObject item = hit;
-                pending.add(workers.submit(() -> resolveModrinthPack(item, gameVersion)));
-            }
-            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(25);
-            List<Project> result = new ArrayList<>();
-            for (Future<Project> future : pending) {
-                long remaining = deadline - System.nanoTime();
-                if (remaining <= 0) break;
-                try {
-                    Project project = future.get(remaining, TimeUnit.NANOSECONDS);
-                    if (project != null) result.add(project);
-                } catch (Exception ignored) {
-                    // One unavailable or incompatible project must not hide the rest of the catalog.
-                }
-            }
-            return result;
-        } finally {
-            workers.shutdownNow();
+            Project project = new Project();
+            project.id = "mr-" + projectId;
+            project.kind = "resourcepack";
+            project.name = hit.optString("title", projectId);
+            project.summary = hit.optString("description");
+            project.authors = hit.optString("author");
+            project.icon = hit.optString("icon_url");
+            project.updated = hit.optString("date_modified");
+            project.downloads = hit.optLong("downloads");
+            project.stars = hit.optLong("follows");
+            project.game = gameVersion;
+            // Keep a deterministic local filename for install detection and options.txt.
+            project.file = project.id + ".zip";
+            project.source = "Modrinth";
+            result.add(project);
         }
+        return result;
     }
 
-    private static Project resolveModrinthPack(JSONObject hit, String gameVersion) {
-        try {
-            String projectId = hit.optString("project_id");
-            if (!projectId.matches("[A-Za-z0-9]{1,64}")) return null;
-            String versionsUrl = MODRINTH + "/project/" + projectId
-                    + "/version?game_versions=" + encode(compatibleGameVersionTagsJson(gameVersion))
-                    + "&loaders=" + encode(new JSONArray().put("minecraft").toString())
-                    + "&include_changelog=false";
-            JSONArray versions = getJsonArray(versionsUrl, 4L << 20);
-            for (int i = 0; i < versions.length(); i++) {
-                JSONObject version = versions.optJSONObject(i);
-                if (version == null) continue;
-                JSONArray gameVersions = version.optJSONArray("game_versions");
-                boolean compatibleGame = false;
-                List<String> allowedTags = compatibleGameVersionTags(gameVersion);
-                for (int g = 0; gameVersions != null && g < gameVersions.length(); g++) {
-                    if (allowedTags.contains(gameVersions.optString(g))) compatibleGame = true;
-                }
-                if (!compatibleGame) continue;
-                JSONArray files = version.optJSONArray("files");
-                JSONObject file = null;
-                for (int f = 0; files != null && f < files.length(); f++) {
-                    JSONObject candidate = files.optJSONObject(f);
-                    if (candidate == null) continue;
-                    String filename = candidate.optString("filename");
-                    if (!filename.toLowerCase(Locale.ROOT).endsWith(".zip")) continue;
-                    if (candidate.optBoolean("primary")) {
-                        file = candidate;
-                        break;
-                    }
-                    if (file == null) file = candidate;
-                }
-                if (file == null) continue;
-                String filename = file.optString("filename");
-                String url = file.optString("url");
-                JSONObject hashes = file.optJSONObject("hashes");
-                String sha512 = hashes == null ? "" : hashes.optString("sha512").toLowerCase(Locale.ROOT);
-                String sha1 = hashes == null ? "" : hashes.optString("sha1").toLowerCase(Locale.ROOT);
-                long size = file.optLong("size");
-                if (!safeResourcePackFilename(filename)
-                        || !url.startsWith("https://cdn.modrinth.com/")
-                        || size <= 0 || size > MAX_RESOURCE_PACK
-                        || !(sha512.matches("[0-9a-f]{128}") || sha1.matches("[0-9a-f]{40}"))) {
-                    continue;
-                }
-                Project project = new Project();
-                project.id = "mr-" + projectId;
-                project.kind = "resourcepack";
-                project.name = hit.optString("title", projectId);
-                project.summary = hit.optString("description");
-                project.authors = hit.optString("author");
-                project.icon = hit.optString("icon_url");
-                project.updated = hit.optString("date_modified");
-                project.downloads = hit.optLong("downloads");
-                project.stars = hit.optLong("follows");
-                project.version = version.optString("version_number", "?");
-                project.game = gameVersion;
-                // Prefix the project id: two packs can publish a file with the same basename.
-                project.file = project.id + "-" + filename;
-                project.url = url;
-                project.sha256 = null;
-                project.sha512 = sha512.matches("[0-9a-f]{128}") ? sha512 : null;
-                project.sha1 = sha1.matches("[0-9a-f]{40}") ? sha1 : null;
-                project.source = "Modrinth";
-                project.size = size;
-                return project;
-            }
-        } catch (Exception ignored) {
-            // Search results are best-effort; do not make the official catalog unavailable.
+    /** Resolves a selected Modrinth project to a release file compatible with this game version. */
+    private static void resolveModrinthRelease(Project project, String gameVersion)
+            throws IOException, JSONException {
+        if (project == null || project.id == null || !project.id.startsWith("mr-")) {
+            throw new IOException("Некорректный ID проекта Modrinth.");
         }
-        return null;
+        String projectId = project.id.substring(3);
+        if (!projectId.matches("[A-Za-z0-9]{1,64}")) {
+            throw new IOException("Некорректный ID проекта Modrinth.");
+        }
+        List<String> allowedTags = compatibleGameVersionTags(gameVersion);
+        String versionsUrl = MODRINTH + "/project/" + projectId
+                + "/version?game_versions=" + encode(compatibleGameVersionTagsJson(gameVersion))
+                + "&loaders=" + encode(new JSONArray().put("minecraft").toString())
+                + "&include_changelog=false";
+        JSONArray versions = getJsonArray(versionsUrl, 8L << 20);
+        for (int i = 0; i < versions.length(); i++) {
+            JSONObject version = versions.optJSONObject(i);
+            if (version == null) continue;
+            JSONArray gameVersions = version.optJSONArray("game_versions");
+            boolean compatibleGame = false;
+            for (int g = 0; gameVersions != null && g < gameVersions.length(); g++) {
+                if (allowedTags.contains(gameVersions.optString(g))) compatibleGame = true;
+            }
+            JSONArray loaders = version.optJSONArray("loaders");
+            boolean minecraftPack = false;
+            for (int l = 0; loaders != null && l < loaders.length(); l++) {
+                if ("minecraft".equals(loaders.optString(l))) minecraftPack = true;
+            }
+            if (!compatibleGame || !minecraftPack) continue;
+
+            JSONArray files = version.optJSONArray("files");
+            JSONObject file = null;
+            for (int j = 0; files != null && j < files.length(); j++) {
+                JSONObject candidate = files.optJSONObject(j);
+                if (candidate == null
+                        || !candidate.optString("filename").toLowerCase(Locale.ROOT).endsWith(".zip")) continue;
+                if (candidate.optBoolean("primary")) {
+                    file = candidate;
+                    break;
+                }
+                if (file == null) file = candidate;
+            }
+            if (file == null) continue;
+
+            String filename = file.optString("filename");
+            String url = file.optString("url");
+            JSONObject hashes = file.optJSONObject("hashes");
+            String sha512 = hashes == null ? "" : hashes.optString("sha512").toLowerCase(Locale.ROOT);
+            String sha1 = hashes == null ? "" : hashes.optString("sha1").toLowerCase(Locale.ROOT);
+            long size = file.optLong("size");
+            if (!safeResourcePackFilename(filename)
+                    || !url.startsWith("https://cdn.modrinth.com/")
+                    || size <= 0 || size > MAX_RESOURCE_PACK
+                    || !(sha512.matches("[0-9a-f]{128}") || sha1.matches("[0-9a-f]{40}"))) {
+                continue;
+            }
+
+            project.version = version.optString("version_number", "?");
+            project.url = url;
+            project.sha256 = null;
+            project.sha512 = sha512.matches("[0-9a-f]{128}") ? sha512 : null;
+            project.sha1 = sha1.matches("[0-9a-f]{40}") ? sha1 : null;
+            project.size = size;
+            // Keep the stable local name; the CDN filename is only a source detail.
+            return;
+        }
+        throw new IOException("У Modrinth нет проверенного ZIP-релиза для Minecraft "
+                + gameVersion + ". Попробуй другую версию ресурспака.");
     }
 
     /** Exact patch plus the major.minor compatibility tags Modrinth commonly uses. */
@@ -413,6 +415,16 @@ final class Catalog {
     /** As above, telling `progress` how many bytes have been saved so far. */
     static void install(Project project, File gameDir, java.util.function.LongConsumer progress)
             throws IOException {
+        if (project == null || !project.installable()) {
+            throw new IOException("Этот проект нельзя установить в Horizon.");
+        }
+        if ("Modrinth".equals(project.source)) {
+            try {
+                resolveModrinthRelease(project, project.game);
+            } catch (JSONException e) {
+                throw new IOException("Modrinth вернул некорректные данные о релизе: " + e.getMessage(), e);
+            }
+        }
         File folder = new File(gameDir, project.folder());
         if (!folder.isDirectory() && !folder.mkdirs()) throw new IOException("не создать " + folder);
         File temp = new File(folder, project.file + ".part");
@@ -447,6 +459,8 @@ final class Catalog {
             if (temp.length() != project.size || !hex.toString().equals(expectedHash)) {
                 throw new IOException("файл не совпал с проверочной суммой источника");
             }
+            if (project.kind.equals("resourcepack")) validateResourcePack(temp);
+            if (project.kind.equals("mod")) validateHorizonMod(temp, project.id);
             File target = new File(folder, project.file);
             File backup = new File(folder, project.file + ".previous");
             if (backup.exists()) {
@@ -473,6 +487,73 @@ final class Catalog {
         } finally {
             temp.delete();
         }
+    }
+
+    private static void validateResourcePack(File archive) throws IOException {
+        try (ZipFile zip = new ZipFile(archive)) {
+            ZipEntry meta = zip.getEntry("pack.mcmeta");
+            if (meta == null || meta.isDirectory()) {
+                throw new IOException("В ZIP нет pack.mcmeta в корне — это не ресурс-пак Minecraft.");
+            }
+        } catch (java.util.zip.ZipException e) {
+            throw new IOException("Скачанный файл не является ZIP-архивом.", e);
+        }
+    }
+
+    /** The index hash is checked first; this confirms the downloaded .hmod is for this entry. */
+    private static void validateHorizonMod(File archive, String expectedId) throws IOException {
+        try (ZipFile zip = new ZipFile(archive)) {
+            ZipEntry entry = zip.getEntry("horizon-mod.toml");
+            if (entry == null || entry.isDirectory() || entry.getSize() > (1L << 20)) {
+                throw new IOException("В .hmod нет корректного horizon-mod.toml в корне.");
+            }
+            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+            try (InputStream in = zip.getInputStream(entry)) { copy(in, bytes, 1L << 20); }
+            String text = new String(bytes.toByteArray(), StandardCharsets.UTF_8);
+            String id = topLevelTomlString(text, "id");
+            String api = topLevelTomlString(text, "api");
+            if (!expectedId.equals(id)) {
+                throw new IOException("ID в .hmod (" + id + ") не совпадает с ID реестра (" + expectedId + ").");
+            }
+            if (!CONTENT_MOD_API.equals(api)) {
+                throw new IOException("Content API мода " + id + " = " + api
+                        + "; APK поддерживает только " + CONTENT_MOD_API + ".");
+            }
+            if (hasTomlSection(text, "native")) {
+                throw new IOException("Это native-мод: его нужно собрать под точный Horizon SDK, одной загрузки недостаточно.");
+            }
+            boolean manifestWasm = hasTomlSection(text, "wasm");
+            boolean archiveWasm = zip.getEntry("mod.wasm") != null;
+            if (manifestWasm != archiveWasm) {
+                throw new IOException("В .hmod секция [wasm] и файл mod.wasm не совпадают.");
+            }
+        } catch (java.util.zip.ZipException e) {
+            throw new IOException("Скачанный .hmod не является корректным ZIP-архивом.", e);
+        }
+    }
+
+    private static String topLevelTomlString(String toml, String key) {
+        boolean topLevel = true;
+        for (String line : toml.split("\\r?\\n")) {
+            String trimmed = line.trim();
+            if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
+                topLevel = false;
+                continue;
+            }
+            if (!topLevel) continue;
+            String prefix = key + " =";
+            if (!trimmed.startsWith(prefix)) continue;
+            int first = trimmed.indexOf('"');
+            int last = trimmed.lastIndexOf('"');
+            if (first >= 0 && last > first) return trimmed.substring(first + 1, last);
+        }
+        return null;
+    }
+
+    private static boolean hasTomlSection(String toml, String name) {
+        String expected = "[" + name + "]";
+        for (String line : toml.split("\\r?\\n")) if (line.trim().equals(expected)) return true;
+        return false;
     }
 
     /** The game's {@code mod.<id>:true} line in {@code horizon-mods.txt}; null removes it. */
@@ -516,21 +597,55 @@ final class Catalog {
     }
 
     static void get(String url, OutputStream out, long max) throws IOException {
-        HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
-        c.setConnectTimeout(12000);
-        c.setReadTimeout(20000);
-        c.setInstanceFollowRedirects(true);
-        if (url.startsWith("https://api.modrinth.com/")) {
-            c.setRequestProperty("User-Agent", "TNLOM-Android/0.1 (github.com/pudgerinno/TNLOM_android)");
-        }
-        try {
-            if (c.getResponseCode() != 200) throw new IOException("сервер ответил " + c.getResponseCode());
-            try (InputStream in = c.getInputStream()) {
-                copy(in, out, max);
+        IOException last = null;
+        for (int attempt = 0; attempt < 4; attempt++) {
+            HttpURLConnection connection = null;
+            try {
+                connection = (HttpURLConnection) new URL(url).openConnection();
+                connection.setConnectTimeout(25000);
+                connection.setReadTimeout(60000);
+                connection.setInstanceFollowRedirects(true);
+                connection.setUseCaches(false);
+                connection.setRequestProperty("User-Agent",
+                        "TNLOM-Horizon-Android/0.2 (https://github.com/pudgerinno/TNLOM_android)");
+                connection.setRequestProperty("Accept", "application/json, application/octet-stream, */*");
+                int status = connection.getResponseCode();
+                if (status != HttpURLConnection.HTTP_OK) {
+                    String detail = "";
+                    InputStream error = connection.getErrorStream();
+                    if (error != null) {
+                        ByteArrayOutputStream body = new ByteArrayOutputStream();
+                        try (InputStream in = error) { copy(in, body, 2048); }
+                        String text = new String(body.toByteArray(), StandardCharsets.UTF_8).trim();
+                        if (!text.isEmpty()) detail = ": " + text.replaceAll("\\s+", " ");
+                    }
+                    IOException problem = new IOException("HTTP " + status + " от "
+                            + connection.getURL().getHost() + detail);
+                    if (status != 408 && status != 425 && status != 429
+                            && status < 500) throw problem;
+                    last = problem;
+                } else {
+                    try (InputStream in = connection.getInputStream()) {
+                        copy(in, out, max);
+                    }
+                    return;
+                }
+            } catch (IOException e) {
+                last = e;
+                if (attempt == 3) break;
+            } finally {
+                if (connection != null) connection.disconnect();
             }
-        } finally {
-            c.disconnect();
+            if (attempt < 3) {
+                try {
+                    Thread.sleep(700L * (attempt + 1));
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new IOException("Загрузка прервана.", e);
+                }
+            }
         }
+        throw last == null ? new IOException("Не удалось загрузить файл.") : last;
     }
 
     private static void copy(InputStream in, OutputStream out, long max) throws IOException {
