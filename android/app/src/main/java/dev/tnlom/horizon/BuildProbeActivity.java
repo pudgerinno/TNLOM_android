@@ -16,6 +16,9 @@ import android.os.Bundle;
 import android.os.Environment;
 import android.content.pm.PackageManager;
 import android.provider.Settings;
+import android.system.ErrnoException;
+import android.system.Os;
+import android.system.StructStat;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
@@ -652,6 +655,10 @@ public class BuildProbeActivity extends Activity {
         boolean complete = true;
         for (String item : required) if (!new File(usr, item).isFile()) complete = false;
         if (complete) {
+            // Android's tar implementation may extract archived ELF permissions
+            // without the execute bit. Repair modes on every launch, including
+            // already-installed toolchains, before any direct linker invocation.
+            ensureJavaRuntimePermissions(usr);
             installProcSelfExeShim(usr);
             return usr;
         }
@@ -695,6 +702,9 @@ public class BuildProbeActivity extends Activity {
                         + ". Перезапусти workflow Build toolchain package.");
             }
         }
+        // Normalize JDK ELF modes inside the staging tree, before replacing the
+        // previous working toolchain. This preserves the old install on failure.
+        ensureJavaRuntimePermissions(stagedUsr);
         boolean hadOld = usr.exists();
         if (hadOld && !usr.renameTo(backup)) {
             deleteTree(stage);
@@ -709,6 +719,102 @@ public class BuildProbeActivity extends Activity {
         deleteTree(stage);
         installProcSelfExeShim(usr);
         return usr;
+    }
+
+    /**
+     * Restore executable/search bits that may be dropped by Android's toybox tar.
+     * The toolchain archive is SHA-256 verified, but archive mode bits are not
+     * guaranteed to survive extraction on every Android build.
+     */
+    private void ensureJavaRuntimePermissions(File usr) throws IOException {
+        File javaHome = new File(usr, "lib/jvm/java-25-openjdk");
+        File bin = new File(javaHome, "bin");
+        if (!bin.isDirectory()) {
+            throw new IOException("В JDK 25 отсутствует каталог bin: " + bin);
+        }
+
+        // Every regular file in JDK/bin is a launcher/tool (java, javac, jar,
+        // jlink, jmod, jshell, etc.). Repair all of them, not only java.
+        ensureDirectorySearchable(usr);
+        ensureDirectorySearchable(new File(usr, "lib"));
+        ensureDirectorySearchable(new File(usr, "lib/jvm"));
+        ensureDirectorySearchable(javaHome);
+        ensureDirectorySearchable(bin);
+
+        File[] launchers = bin.listFiles();
+        if (launchers == null || launchers.length == 0) {
+            throw new IOException("Не удалось прочитать JDK bin: " + bin);
+        }
+        for (File launcher : launchers) {
+            if (launcher.isFile()) ensureFileExecutable(launcher, "JDK launcher");
+        }
+
+        // OpenJDK starts this helper when Java creates child processes.
+        File spawnHelper = new File(javaHome, "lib/jspawnhelper");
+        if (spawnHelper.exists()) ensureFileExecutable(spawnHelper, "JDK jspawnhelper");
+        File jexec = new File(javaHome, "lib/jexec");
+        if (jexec.exists()) ensureFileExecutable(jexec, "JDK jexec");
+
+        File java = new File(bin, "java");
+        File javac = new File(bin, "javac");
+        ensureFileExecutable(java, "java");
+        ensureFileExecutable(javac, "javac");
+        log("JDK permissions fixed: java=0" + fileMode(java)
+                + ", javac=0" + fileMode(javac)
+                + "; canExecute(java)=" + java.canExecute()
+                + ", canExecute(javac)=" + javac.canExecute());
+    }
+
+    private void ensureDirectorySearchable(File directory) throws IOException {
+        if (!directory.isDirectory()) {
+            throw new IOException("Каталог JDK отсутствует: " + directory);
+        }
+        try {
+            StructStat stat = Os.stat(directory.getAbsolutePath());
+            int repairedMode = stat.st_mode | 0555;
+            if (repairedMode != stat.st_mode) {
+                Os.chmod(directory.getAbsolutePath(), repairedMode);
+            }
+            if (!directory.canExecute()) {
+                throw new IOException("Нет права прохода (execute/search) к каталогу: "
+                        + directory + "; mode=0" + Integer.toOctalString(Os.stat(
+                                directory.getAbsolutePath()).st_mode & 0777));
+            }
+        } catch (ErrnoException e) {
+            throw new IOException("Не удалось восстановить права каталога " + directory
+                    + ": errno=" + e.errno, e);
+        }
+    }
+
+    private void ensureFileExecutable(File file, String label) throws IOException {
+        if (!file.isFile()) {
+            throw new IOException("Файл " + label + " отсутствует: " + file);
+        }
+        try {
+            StructStat stat = Os.stat(file.getAbsolutePath());
+            int repairedMode = stat.st_mode | 0555;
+            if (repairedMode != stat.st_mode) {
+                Os.chmod(file.getAbsolutePath(), repairedMode);
+            }
+            if (!file.canRead() || !file.canExecute()) {
+                StructStat after = Os.stat(file.getAbsolutePath());
+                throw new IOException("Нет прав на запуск " + label + ": " + file
+                        + "; mode=0" + Integer.toOctalString(after.st_mode & 0777)
+                        + "; readable=" + file.canRead()
+                        + "; executable=" + file.canExecute());
+            }
+        } catch (ErrnoException e) {
+            throw new IOException("Не удалось изменить права " + label + ": " + file
+                    + "; errno=" + e.errno, e);
+        }
+    }
+
+    private String fileMode(File file) throws IOException {
+        try {
+            return Integer.toOctalString(Os.stat(file.getAbsolutePath()).st_mode & 0777);
+        } catch (ErrnoException e) {
+            throw new IOException("Не удалось прочитать режим файла: " + file, e);
+        }
     }
 
     private void installProcSelfExeShim(File usr) throws IOException {
