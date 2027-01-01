@@ -131,11 +131,20 @@ public class LauncherActivity extends Activity {
         try (InputStream in = new FileInputStream(marker)) {
             byte[] bytes = new byte[128];
             int n = in.read(bytes);
-            return n > 0 && new String(bytes, 0, n, StandardCharsets.UTF_8).trim()
+            return n > 0 && markerText(new String(bytes, 0, n, StandardCharsets.UTF_8))
                     .equalsIgnoreCase(expected);
         } catch (IOException e) {
             return false;
         }
+    }
+
+    /** Accept legacy marker files that ended in the two literal characters "\\n". */
+    private String markerText(String value) {
+        String normalized = value == null ? "" : value.trim();
+        if (normalized.endsWith("\\n")) {
+            normalized = normalized.substring(0, normalized.length() - 2).trim();
+        }
+        return normalized;
     }
 
     /** Active Minecraft resource version, filtered by the current APK's exact Horizon commit. */
@@ -145,7 +154,7 @@ public class LauncherActivity extends Activity {
             try (InputStream in = new FileInputStream(currentFile)) {
                 byte[] bytes = new byte[128];
                 int n = in.read(bytes);
-                String current = n > 0 ? new String(bytes, 0, n, StandardCharsets.UTF_8).trim() : "";
+                String current = n > 0 ? markerText(new String(bytes, 0, n, StandardCharsets.UTF_8)) : "";
                 if (current.matches("[A-Za-z0-9._-]+")
                         && resourcesMatchInstalledBuild(new File(shared, current))) {
                     if (prefs != null) prefs.edit().putString("minecraftVersion", current).apply();
@@ -184,7 +193,7 @@ public class LauncherActivity extends Activity {
             try (InputStream in = new FileInputStream(current)) {
                 byte[] bytes = new byte[128];
                 int n = in.read(bytes);
-                if (n > 0 && version.equals(new String(bytes, 0, n, StandardCharsets.UTF_8).trim())) {
+                if (n > 0 && version.equals(markerText(new String(bytes, 0, n, StandardCharsets.UTF_8)))) {
                     if (prefs != null) prefs.edit().putString("minecraftVersion", version).apply();
                     return true;
                 }
@@ -193,7 +202,7 @@ public class LauncherActivity extends Activity {
         }
         delete(temp);
         try (FileOutputStream out = new FileOutputStream(temp)) {
-            out.write((version + "\\n").getBytes(StandardCharsets.UTF_8));
+            out.write((version + "\n").getBytes(StandardCharsets.UTF_8));
             out.getFD().sync();
         } catch (IOException e) {
             delete(temp);
@@ -2039,7 +2048,7 @@ public class LauncherActivity extends Activity {
             try (InputStream in = new FileInputStream(embeddedCommit)) {
                 byte[] bytes = new byte[128];
                 int n = in.read(bytes);
-                String actual = n > 0 ? new String(bytes, 0, n, StandardCharsets.UTF_8).trim() : "";
+                String actual = n > 0 ? markerText(new String(bytes, 0, n, StandardCharsets.UTF_8)) : "";
                 if (!actual.equalsIgnoreCase(commit)) {
                     throw new IOException("ZIP создан для другого commit Horizon (" + actual + ")");
                 }
@@ -2064,8 +2073,8 @@ public class LauncherActivity extends Activity {
                 try (InputStream in = new FileInputStream(markerTemp)) {
                     byte[] bytes = new byte[128];
                     int n = in.read(bytes);
-                    markerTempMatches = n > 0 && new String(bytes, 0, n, StandardCharsets.UTF_8)
-                            .trim().equalsIgnoreCase(commit);
+                    markerTempMatches = n > 0 && markerText(new String(bytes, 0, n, StandardCharsets.UTF_8))
+                            .equalsIgnoreCase(commit);
                 }
             }
             if (backup.exists()) {
@@ -2098,7 +2107,7 @@ public class LauncherActivity extends Activity {
             delete(markerTemp);
             delete(currentTemp);
             try (FileOutputStream markerOut = new FileOutputStream(markerTemp)) {
-                markerOut.write((commit + "\\n").getBytes(StandardCharsets.UTF_8));
+                markerOut.write((commit + "\n").getBytes(StandardCharsets.UTF_8));
             }
             boolean hadTarget = target.exists();
             boolean hadMarker = marker.exists();
@@ -2124,7 +2133,7 @@ public class LauncherActivity extends Activity {
                 throw new IOException("не удалось сохранить commit-метку ресурсов");
             }
             try (FileOutputStream selected = new FileOutputStream(currentTemp)) {
-                selected.write((version + "\\n").getBytes(StandardCharsets.UTF_8));
+                selected.write((version + "\n").getBytes(StandardCharsets.UTF_8));
             }
             if (!currentTemp.renameTo(current)) {
                 delete(target);
