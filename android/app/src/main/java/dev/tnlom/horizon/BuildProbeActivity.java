@@ -391,7 +391,8 @@ public class BuildProbeActivity extends Activity {
     private void setStateFromLog(String value) {
         String lower = value.toLowerCase(java.util.Locale.ROOT);
         if (lower.contains("ошибка") || lower.contains("error:") || lower.contains("failed")
-                || lower.contains("permission denied")) {
+                || lower.contains("permission denied") || lower.contains("не запустился")
+                || lower.contains("не удалась")) {
             setState("Найдена ошибка — смотри журнал", RED);
         } else if (lower.contains("готово:") || lower.contains("готово") || lower.contains("экспортировано")) {
             setState("Операция завершена", MINT);
@@ -505,6 +506,7 @@ public class BuildProbeActivity extends Activity {
                 RESOURCE_PREPARATION_RUNNING.set(false);
                 runOnUiThread(() -> {
                     setBusy(false, "Подготовка завершена");
+                    setStateFromLog(out.getText().toString());
                     updateProjectUi();
                     getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
                 });
@@ -590,6 +592,19 @@ public class BuildProbeActivity extends Activity {
         log("Использую JDK: " + javaHome);
         log("Свободно во внутренней памяти: " + files.getUsableSpace() / (1L << 30) + " ГБ");
         log("Проверяю запуск Cargo через Android system-linker preload: " + preload.getName());
+        for (String tool : new String[] {"java", "javac"}) {
+            File executable = new File(javaHome, "bin/" + tool);
+            log("Проверяю " + tool + " через Android system linker...");
+            int javaCode = exec(prefixed(linker, executable.getAbsolutePath(), "-version"),
+                    environment, 2);
+            if (javaCode != 0) {
+                throw new IOException("Не удалось запустить " + tool
+                        + " из JDK 25 через Android linker (код " + javaCode
+                        + "). Проверь установку toolchain и разрешения исполнения.");
+            }
+        }
+        log("JDK 25: java и javac запускаются корректно.");
+
         int execProbe = exec(prefixed(linker, python.getAbsolutePath(), "-c",
                 "import subprocess; subprocess.run(['cargo', '--version'], check=True)"),
                 environment, 2);
@@ -737,6 +752,7 @@ public class BuildProbeActivity extends Activity {
             } finally {
                 runOnUiThread(() -> {
                     setBusy(false, "Сборка завершена");
+                    setStateFromLog(out.getText().toString());
                     updateProjectUi();
                 });
             }
@@ -860,6 +876,7 @@ public class BuildProbeActivity extends Activity {
             } finally {
                 runOnUiThread(() -> {
                     setBusy(false, "Проверка завершена");
+                    setStateFromLog(out.getText().toString());
                     updateProjectUi();
                 });
             }
