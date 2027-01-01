@@ -346,9 +346,21 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          # The Rust build produces a large target tree. All runtime artifacts
+          # have already been copied into android/{jniLibs,assets}, so reclaim
+          # Cargo's intermediate objects before unpacking the JDK on the runner.
+          rm -rf horizon/target
+          echo "Disk space before JDK packaging:"
+          df -h .
+          df -i .
           gh release download jre25 -R MDTCopper/android-openjdk -D jre-dl
           mkdir jre
-          tar -xJf jre-dl/universal.tar.xz -C jre
+          # Validate both compressed assets independently before extraction.
+          xz -t jre-dl/universal.tar.xz
+          tar -xJf jre-dl/universal.tar.xz -C jre --no-same-owner --no-same-permissions
+          # The upstream universal archive can carry restrictive directory
+          # permissions. Restore owner write permission before merging ARM64 files.
+          chmod -R u+rwX jre
           # Locate the ARM64-specific archive without relying on `ls` globs.
           # With `set -euo pipefail`, an unmatched glob makes `ls` exit 2.
           mapfile -t arm64_archives < <(find jre-dl -maxdepth 1 -type f \
@@ -361,7 +373,16 @@ jobs:
           fi
           bin="${arm64_archives[0]}"
           echo "Using ARM64 JRE archive: $(basename "$bin")"
-          tar -xJf "$bin" -C jre
+          xz -t "$bin"
+          if ! tar -xJf "$bin" -C jre --no-same-owner --no-same-permissions; then
+            echo "::error::Failed to extract ARM64 JRE archive: $(basename "$bin")"
+            echo "Filesystem status after extraction failure:"
+            df -h .
+            df -i .
+            echo "JRE extraction directory:"
+            ls -lad jre jre/bin jre/lib 2>&1 || true
+            exit 1
+          fi
           test -n "$(find jre -name libjli.so)"
           mkdir -p android/app/src/main/assets android/app/src/main/jniLibs/arm64-v8a
           (cd jre && zip -qr ../android/app/src/main/assets/jre.zip .)
