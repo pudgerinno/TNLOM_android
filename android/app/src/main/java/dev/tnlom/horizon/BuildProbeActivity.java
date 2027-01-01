@@ -355,6 +355,7 @@ public class BuildProbeActivity extends Activity {
         button.setGravity(Gravity.CENTER);
         button.setPadding(dp(12), 0, dp(12), 0);
         button.setStateListAnimator(null);
+        button.setBackgroundTintList(null);
         GradientDrawable fill = new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
                 new int[] {MINT, LILAC});
         fill.setCornerRadius(dp(15));
@@ -372,6 +373,7 @@ public class BuildProbeActivity extends Activity {
         button.setGravity(Gravity.CENTER);
         button.setPadding(dp(12), 0, dp(12), 0);
         button.setStateListAnimator(null);
+        button.setBackgroundTintList(null);
         button.setBackground(ripple(surface(SURFACE_ALT, BORDER, 15), 15));
         return button;
     }
