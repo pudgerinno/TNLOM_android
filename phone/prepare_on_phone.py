@@ -46,6 +46,19 @@ def sha1(path):
     return h.hexdigest()
 
 
+def normalize_marker_text(value):
+    """Read both proper marker files and the legacy literal-backslash-n form."""
+    normalized = str(value).strip()
+    if normalized.endswith("\\n"):
+        normalized = normalized[:-2].strip()
+    return normalized
+
+
+def marker_contents(value):
+    """Serialize a marker with a real trailing newline."""
+    return str(value) + "\n"
+
+
 def pinned_version_manifest_url(version, manifest_sha1):
     """Build the immutable Mojang URL recorded in Horizon's research-lock.json."""
     if not isinstance(version, str) or not version or any(
@@ -512,7 +525,7 @@ def main():
         # and its commit marker describe this exact Horizon commit.
         marker_is_current = False
         if marker.is_file() and marker.stat().st_size <= 128:
-            marker_is_current = marker.read_text(encoding="utf-8").strip() == actual_commit
+            marker_is_current = normalize_marker_text(marker.read_text(encoding="utf-8")) == actual_commit
         if backup.exists():
             if target.exists() and marker_is_current:
                 shutil.rmtree(backup, ignore_errors=True)
@@ -542,7 +555,7 @@ def main():
             raise RuntimeError("В подготовленных ресурсах отсутствует horizon-resources.json")
         current = SHARED / "current-version.txt"
         current_tmp = SHARED / "current-version.txt.part"
-        marker_tmp.write_text(actual_commit + "\\n", encoding="utf-8")
+        marker_tmp.write_text(marker_contents(actual_commit), encoding="utf-8")
         old_moved = False
         old_marker_moved = False
         try:
@@ -554,7 +567,7 @@ def main():
                 old_marker_moved = True
             staging.rename(target)
             marker_tmp.replace(marker)
-            current_tmp.write_text(version_id + "\\n", encoding="utf-8")
+            current_tmp.write_text(marker_contents(version_id), encoding="utf-8")
             current_tmp.replace(current)
         except Exception:
             if target.exists():
@@ -577,7 +590,7 @@ def main():
                     if file.is_file() and file.name != ".horizon-prepare.lock":
                         z.write(file, (Path(version_id) / file.relative_to(target)).as_posix())
                 z.writestr((Path(version_id) / "tnlom-horizon-commit.txt").as_posix(),
-                           actual_commit + "\\n")
+                           marker_contents(actual_commit))
             print(f"Архив готов: {archive} ({archive.stat().st_size} байт)")
         print("Готово. Открой Horizon и нажми «Играть».")
     finally:
