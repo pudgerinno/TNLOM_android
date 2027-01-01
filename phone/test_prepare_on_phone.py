@@ -37,6 +37,25 @@ class PinnedManifestTests(unittest.TestCase):
             prepare_on_phone.pinned_version_manifest_url("26.4.1", "not-a-sha1")
 
 
+class MarkerFormatTests(unittest.TestCase):
+    def test_new_markers_end_with_a_real_newline(self):
+        value = "c" * 40
+        serialized = prepare_on_phone.marker_contents(value)
+        self.assertEqual(serialized, value + "\n")
+        self.assertFalse(serialized.endswith("\\\\n"))
+
+    def test_legacy_literal_backslash_n_marker_is_accepted(self):
+        value = "c" * 40
+        self.assertEqual(
+            prepare_on_phone.normalize_marker_text(value + "\\\\n"),
+            value,
+        )
+
+    def test_normal_marker_with_newline_is_accepted(self):
+        value = "26.4.1"
+        self.assertEqual(prepare_on_phone.normalize_marker_text(value + "\n"), value)
+
+
 class ResourceSchemaTests(unittest.TestCase):
     def test_pinned_schema_is_accepted(self):
         with tempfile.TemporaryDirectory() as temp_dir:
