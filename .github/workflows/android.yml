@@ -362,31 +362,75 @@ jobs:
           echo "Checking official JDK 25 release asset hashes..."
           echo "2a31aa717cdcc5459246ccc3adee71ac40eea0bc424c4c3292bd4bd76edd1b78  jre-dl/universal.tar.xz" | sha256sum --check -
           echo "45a8af868da18964ffbdbb0abe505210aff1af1fc61599483f8c3d5f34b7e491  jre-dl/bin-arm64.tar.xz" | sha256sum --check -
-          # Use a single decompression thread and stream directly into tar to avoid
-          # xz's separate test pass and its runner-specific exit-74 failure.
-          if ! xz --threads=1 --decompress --stdout jre-dl/universal.tar.xz \
-              | tar -x -C jre --no-same-owner --no-same-permissions; then
-            echo "::error::Failed to unpack universal JDK 25 runtime"
+          # Decompress to a real tar file first, then inspect/extract it separately.
+          # The previous xz|tar pipeline returned opaque exit 74; separating the
+          # processes preserves their individual exit codes and stderr.
+          set +e
+          xz --threads=1 --decompress --stdout jre-dl/universal.tar.xz > jre-universal.tar
+          universal_xz_status=$?
+          set -e
+          echo "Universal JDK xz exit code: $universal_xz_status"
+          if [ "$universal_xz_status" -ne 0 ]; then
+            echo "::error::Could not decompress universal JDK archive"
+            ls -lh jre-dl/universal.tar.xz jre-universal.tar 2>&1 || true
+            exit "$universal_xz_status"
+          fi
+          set +e
+          tar -tf jre-universal.tar > universal-files.txt 2> universal-tar-list.err
+          universal_list_status=$?
+          set -e
+          echo "Universal JDK tar-list exit code: $universal_list_status"
+          if [ "$universal_list_status" -ne 0 ]; then
+            cat universal-tar-list.err
+            exit "$universal_list_status"
+          fi
+          set +e
+          tar -xf jre-universal.tar -C jre 2> universal-tar-extract.err
+          universal_extract_status=$?
+          set -e
+          echo "Universal JDK tar-extract exit code: $universal_extract_status"
+          if [ "$universal_extract_status" -ne 0 ]; then
+            cat universal-tar-extract.err
             df -h .
             df -i .
-            exit 1
+            exit "$universal_extract_status"
           fi
           chmod -R u+rwX jre
+
           # The ARM64 archive is pinned by the official SHA-256 above.
           bin="jre-dl/bin-arm64.tar.xz"
           echo "Using ARM64 JRE archive: $(basename "$bin")"
-          if ! xz --threads=1 --decompress --stdout "$bin" \
-              | tar -x -C jre --no-same-owner --no-same-permissions; then
-            echo "::error::Failed to stream-extract ARM64 JRE archive: $(basename "$bin")"
-            echo "Filesystem status after extraction failure:"
+          set +e
+          xz --threads=1 --decompress --stdout "$bin" > jre-arm64.tar
+          arm64_xz_status=$?
+          set -e
+          echo "ARM64 JDK xz exit code: $arm64_xz_status"
+          if [ "$arm64_xz_status" -ne 0 ]; then
+            echo "::error::Could not decompress ARM64 JDK archive"
+            ls -lh "$bin" jre-arm64.tar 2>&1 || true
+            sha256sum "$bin"
+            exit "$arm64_xz_status"
+          fi
+          set +e
+          tar -tf jre-arm64.tar > arm64-files.txt 2> arm64-tar-list.err
+          arm64_list_status=$?
+          set -e
+          echo "ARM64 JDK tar-list exit code: $arm64_list_status"
+          if [ "$arm64_list_status" -ne 0 ]; then
+            cat arm64-tar-list.err
+            exit "$arm64_list_status"
+          fi
+          set +e
+          tar -xf jre-arm64.tar -C jre 2> arm64-tar-extract.err
+          arm64_extract_status=$?
+          set -e
+          echo "ARM64 JDK tar-extract exit code: $arm64_extract_status"
+          if [ "$arm64_extract_status" -ne 0 ]; then
+            cat arm64-tar-extract.err
             df -h .
             df -i .
-            echo "Archive metadata:"
-            ls -lh "$bin"
-            sha256sum "$bin"
-            echo "JRE extraction directory:"
             ls -lad jre jre/bin jre/lib 2>&1 || true
-            exit 1
+            exit "$arm64_extract_status"
           fi
           test -n "$(find jre -name libjli.so)"
           mkdir -p android/app/src/main/assets android/app/src/main/jniLibs/arm64-v8a
