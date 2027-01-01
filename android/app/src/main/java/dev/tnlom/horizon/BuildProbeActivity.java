@@ -74,6 +74,7 @@ public class BuildProbeActivity extends Activity {
     private TextView stateLabel;
     private TextView projectLabel;
     private ProgressBar busyIndicator;
+    private TextView copyProgressLabel;
     private ScrollView logScroll;
     private TextView logToggle;
     private Button run;
@@ -167,6 +168,12 @@ public class BuildProbeActivity extends Activity {
         LinearLayout.LayoutParams progressParams = new LinearLayout.LayoutParams(-1, dp(3));
         progressParams.topMargin = dp(14);
         statusCard.addView(busyIndicator, progressParams);
+        copyProgressLabel = text("Копирование файлов Horizon…", 11, MUTED, false);
+        copyProgressLabel.setVisibility(View.GONE);
+        LinearLayout.LayoutParams copyLabelParams = new LinearLayout.LayoutParams(-1,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        copyLabelParams.topMargin = dp(8);
+        statusCard.addView(copyProgressLabel, copyLabelParams);
         addPanel(content, statusCard);
 
         LinearLayout verifyCard = panel();
@@ -406,7 +413,14 @@ public class BuildProbeActivity extends Activity {
 
     private void setBusy(boolean busy, String label) {
         working = busy;
-        if (busyIndicator != null) busyIndicator.setVisibility(busy ? View.VISIBLE : View.GONE);
+        if (busyIndicator != null) {
+            busyIndicator.setVisibility(busy ? View.VISIBLE : View.GONE);
+            if (!busy) {
+                busyIndicator.setIndeterminate(true);
+                busyIndicator.setProgress(0);
+            }
+        }
+        if (!busy && copyProgressLabel != null) copyProgressLabel.setVisibility(View.GONE);
         setState(label, busy ? MINT : TEXT);
         if (run != null) run.setEnabled(!busy);
         if (prepareResources != null) prepareResources.setEnabled(!busy);
@@ -1048,7 +1062,47 @@ public class BuildProbeActivity extends Activity {
         }, "build-probe").start();
     }
 
+    private void updateCopyProgress(String line) {
+        final String prefix = "TNLOM_COPY_PROGRESS|";
+        if (!line.startsWith(prefix)) return;
+        String[] parts = line.substring(prefix.length()).split("\\|", -1);
+        if (parts.length != 4) return;
+        try {
+            long filesDone = Long.parseLong(parts[0]);
+            long totalFiles = Long.parseLong(parts[1]);
+            long bytesDone = Long.parseLong(parts[2]);
+            long totalBytes = Long.parseLong(parts[3]);
+            int percent = totalBytes > 0
+                    ? (int) Math.max(0, Math.min(100, bytesDone * 100 / totalBytes))
+                    : totalFiles > 0 ? (int) Math.max(0, Math.min(100, filesDone * 100 / totalFiles)) : 100;
+            runOnUiThread(() -> {
+                if (busyIndicator != null) {
+                    busyIndicator.setIndeterminate(false);
+                    busyIndicator.setMax(1000);
+                    busyIndicator.setProgress(percent * 10);
+                    busyIndicator.setProgressTintList(ColorStateList.valueOf(MINT));
+                    busyIndicator.setProgressBackgroundTintList(ColorStateList.valueOf(BORDER));
+                }
+                if (copyProgressLabel != null) {
+                    String fileCount = String.format(java.util.Locale.ROOT, "%,d / %,d файлов",
+                            filesDone, totalFiles);
+                    String byteCount = android.text.format.Formatter.formatShortFileSize(this, bytesDone)
+                            + " / " + android.text.format.Formatter.formatShortFileSize(this, totalBytes);
+                    copyProgressLabel.setText("Копирование Horizon: " + percent + "%  ·  "
+                            + fileCount + "  ·  " + byteCount);
+                    copyProgressLabel.setVisibility(View.VISIBLE);
+                }
+                if (stateLabel != null) stateLabel.setText("Копирую файлы Horizon…");
+            });
+        } catch (NumberFormatException ignored) {
+        }
+    }
+
     private synchronized void log(String line) {
+        if (line.startsWith("TNLOM_COPY_PROGRESS|")) {
+            updateCopyProgress(line);
+            return;
+        }
         String message = line + "\n";
         runOnUiThread(() -> {
             if (out == null) return;
