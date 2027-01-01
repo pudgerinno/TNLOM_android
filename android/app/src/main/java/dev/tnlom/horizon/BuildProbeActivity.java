@@ -526,6 +526,7 @@ public class BuildProbeActivity extends Activity {
                     + files.getUsableSpace() / (1L << 30) + " ГБ.");
         }
         File usr = ensureResourceToolchain(files);
+        installProcSelfExeShim(usr);
         File javaHome = new File(usr, "lib/jvm/java-25-openjdk");
         if (!new File(javaHome, "bin/javac").isFile() || !new File(javaHome, "bin/java").isFile()) {
             throw new IOException("В пакете toolchain нет полного JDK 25. Обнови workflow Build toolchain package.");
@@ -590,20 +591,20 @@ public class BuildProbeActivity extends Activity {
         String linker = "/system/bin/linker64";
         File python = new File(usr, "bin/python3");
         if (!python.isFile()) throw new IOException("В toolchain нет Python 3. Обнови workflow Build toolchain package.");
+        environment.put("TERMUX_EXEC__PROC_SELF_EXE", python.getAbsolutePath());
         log("Готовлю ресурсы для Horizon commit " + commit + ".");
         log("Использую JDK: " + javaHome);
         log("Свободно во внутренней памяти: " + files.getUsableSpace() / (1L << 30) + " ГБ");
         log("Проверяю запуск Cargo через Android system-linker preload: " + preload.getName());
         Map<String, String> javaEnvironment = new java.util.LinkedHashMap<>(environment);
-        // Java is started through linker64 explicitly below. The Termux preload is
-        // reserved for Python/Cargo child processes; leaving it enabled here makes
-        // termux-exec wrap linker64 a second time and shifts "-version" into argv[1].
-        javaEnvironment.remove("LD_PRELOAD");
-        javaEnvironment.remove("TERMUX_EXEC__SYSTEM_LINKER_EXEC__MODE");
-        javaEnvironment.remove("TERMUX_EXEC__PROC_SELF_EXE");
+        // This preflight starts linker64 directly from the Android app process, so
+        // termux-exec cannot populate TERMUX_EXEC__PROC_SELF_EXE for this first ELF.
+        // Set it ourselves; the preload shim makes OpenJDK's /proc/self/exe lookup
+        // resolve to java/javac rather than /system/bin/linker64.
         for (String tool : new String[] {"java", "javac"}) {
             File executable = new File(javaHome, "bin/" + tool);
-            log("Проверяю " + tool + " через чистый Android system linker...");
+            javaEnvironment.put("TERMUX_EXEC__PROC_SELF_EXE", executable.getAbsolutePath());
+            log("Проверяю " + tool + " через Android system linker + proc-self-exe shim...");
             int javaCode = exec(prefixed(linker, executable.getAbsolutePath(), "-version"),
                     javaEnvironment, 2);
             if (javaCode != 0) {
@@ -647,7 +648,10 @@ public class BuildProbeActivity extends Activity {
                 "lib/jvm/java-25-openjdk/bin/java", "lib/jvm/java-25-openjdk/bin/javac"};
         boolean complete = true;
         for (String item : required) if (!new File(usr, item).isFile()) complete = false;
-        if (complete) return usr;
+        if (complete) {
+            installProcSelfExeShim(usr);
+            return usr;
+        }
 
         log("Устанавливаю обновлённый Rust/Python/Git/JDK toolchain...");
         File archive = new File(files, "toolchain.tar.gz");
@@ -700,7 +704,36 @@ public class BuildProbeActivity extends Activity {
         }
         deleteTree(backup);
         deleteTree(stage);
+        installProcSelfExeShim(usr);
         return usr;
+    }
+
+    private void installProcSelfExeShim(File usr) throws IOException {
+        File lib = new File(usr, "lib");
+        if (!lib.isDirectory() && !lib.mkdirs()) {
+            throw new IOException("Не удалось создать каталог библиотек toolchain: " + lib);
+        }
+        File target = new File(lib, "libtermux-proc-self-exe.so");
+        File temporary = new File(lib, "libtermux-proc-self-exe.so.part");
+        try (InputStream in = getAssets().open("libtermux-proc-self-exe.so");
+             FileOutputStream outFile = new FileOutputStream(temporary)) {
+            byte[] buffer = new byte[8192];
+            for (int n; (n = in.read(buffer)) != -1; ) outFile.write(buffer, 0, n);
+        } catch (IOException e) {
+            temporary.delete();
+            throw new IOException("В APK отсутствует Android proc-self-exe shim. Пересобери актуальный APK.", e);
+        }
+        if (target.exists() && !target.delete()) {
+            temporary.delete();
+            throw new IOException("Не удалось заменить proc-self-exe shim: " + target);
+        }
+        if (!temporary.renameTo(target)) {
+            temporary.delete();
+            throw new IOException("Не удалось установить proc-self-exe shim: " + target);
+        }
+        if (!target.setReadable(true, true) || !target.isFile()) {
+            throw new IOException("Не удалось подготовить proc-self-exe shim для загрузки: " + target);
+        }
     }
 
     private void buildSelected() {
@@ -1022,7 +1055,13 @@ public class BuildProbeActivity extends Activity {
         m.put("TMPDIR", new File(files, "tmp").getPath());
         m.put("PATH", new File(usr, "bin").getPath() + ":/system/bin");
         m.put("LD_LIBRARY_PATH", new File(usr, "lib").getPath());
-        if (preload != null) m.put("LD_PRELOAD", preload.getPath());
+        if (preload != null) {
+            File procSelfExeShim = new File(usr, "lib/libtermux-proc-self-exe.so");
+            String preloadValue = procSelfExeShim.isFile()
+                    ? procSelfExeShim.getAbsolutePath() + ":" + preload.getPath()
+                    : preload.getPath();
+            m.put("LD_PRELOAD", preloadValue);
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             m.put("TERMUX_EXEC__SYSTEM_LINKER_EXEC__MODE", "force");
         }
