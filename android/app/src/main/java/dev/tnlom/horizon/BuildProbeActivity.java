@@ -568,6 +568,16 @@ public class BuildProbeActivity extends Activity {
         Map<String, String> environment = env(files, usr, preload);
         environment.put("TNLOM_IN_APP", "1");
         environment.put("PYTHONUNBUFFERED", "1");
+        try (InputStream schemaInput = getAssets().open("horizon_resource_schema.txt");
+             java.io.ByteArrayOutputStream schemaBytes = new java.io.ByteArrayOutputStream()) {
+            byte[] schemaBuffer = new byte[128];
+            for (int n; (n = schemaInput.read(schemaBuffer)) != -1; ) schemaBytes.write(schemaBuffer, 0, n);
+            String schema = schemaBytes.toString("UTF-8").trim();
+            if (!schema.matches("[1-9][0-9]*")) {
+                throw new IOException("В APK отсутствует корректная Horizon resource schema.");
+            }
+            environment.put("TNLOM_HORIZON_RESOURCE_SCHEMA", schema);
+        }
         environment.put("TNLOM_HORIZON_PREPARE", preparer.getAbsolutePath());
         environment.put("PYTHONHOME", usr.getAbsolutePath());
         environment.put("PYTHONNOUSERSITE", "1");
