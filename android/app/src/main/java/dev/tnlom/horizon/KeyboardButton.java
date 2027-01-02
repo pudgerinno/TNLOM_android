@@ -18,6 +18,8 @@ import android.widget.LinearLayout;
 import android.text.InputType;
 import android.view.KeyEvent;
 import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputConnection;
+import android.view.inputmethod.InputConnectionWrapper;
 
 import java.io.File;
 import java.io.FileOutputStream;
@@ -137,7 +139,20 @@ final class KeyboardButton {
         LinearLayout host = new LinearLayout(activity);
         host.setOrientation(LinearLayout.VERTICAL);
         host.addView(button, new LinearLayout.LayoutParams(size, size));
-        textInput = new EditText(activity);
+        textInput = new EditText(activity) {
+            @Override
+            public InputConnection onCreateInputConnection(EditorInfo outAttrs) {
+                InputConnection target = super.onCreateInputConnection(outAttrs);
+                if (target == null) return null;
+                return new InputConnectionWrapper(target, true) {
+                    @Override
+                    public boolean commitText(CharSequence value, int newCursorPosition) {
+                        if (value != null && value.length() > 0) pasteText(activity, value.toString());
+                        return true;
+                    }
+                };
+            }
+        };
         textInput.setSingleLine(true);
         textInput.setTextColor(Color.TRANSPARENT);
         textInput.setBackgroundColor(Color.TRANSPARENT);
@@ -149,16 +164,6 @@ final class KeyboardButton {
         textInput.setImeOptions(EditorInfo.IME_FLAG_NO_EXTRACT_UI | EditorInfo.IME_ACTION_NONE);
         host.addView(textInput, new LinearLayout.LayoutParams(1, 1));
         clipboard = (ClipboardManager) activity.getSystemService(Context.CLIPBOARD_SERVICE);
-        textInput.addTextChangedListener(new android.text.TextWatcher() {
-            @Override public void beforeTextChanged(CharSequence value, int start, int count, int after) {}
-            @Override public void onTextChanged(CharSequence value, int start, int before, int count) {
-                if (value != null && value.length() > 0) {
-                    pasteText(activity, value.toString());
-                    textInput.post(() -> textInput.setText(""));
-                }
-            }
-            @Override public void afterTextChanged(android.text.Editable value) {}
-        });
 
         popup = new android.widget.PopupWindow(host, size, size + 1, true);
         popup.setClippingEnabled(false);
