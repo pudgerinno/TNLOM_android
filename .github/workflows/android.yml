@@ -227,13 +227,13 @@ jobs:
           loader = Path("horizon/crates/horizon-mod-wasm/src/lib.rs")
           source = loader.read_text(encoding="utf-8")
           old = """            let std = std::env::current_exe()
-                          .ok()
-                          .and_then(|exe| std::fs::read(exe.with_file_name("horizon-wasm-std.wasm")).ok());"""
+                .ok()
+                .and_then(|exe| std::fs::read(exe.with_file_name("horizon-wasm-std.wasm")).ok());"""
           new = """            let std = std::env::var_os("HORIZON_WASM_STD")
-                          .and_then(|path| std::fs::read(path).ok())
-                          .or_else(|| std::env::current_exe()
-                              .ok()
-                              .and_then(|exe| std::fs::read(exe.with_file_name("horizon-wasm-std.wasm")).ok()));"""
+                .and_then(|path| std::fs::read(path).ok())
+                .or_else(|| std::env::current_exe()
+                    .ok()
+                    .and_then(|exe| std::fs::read(exe.with_file_name("horizon-wasm-std.wasm")).ok()));"""
           if source.count(old) != 1:
               raise SystemExit("Expected one WASM std lookup in Horizon loader")
           loader.write_text(source.replace(old, new, 1), encoding="utf-8")
