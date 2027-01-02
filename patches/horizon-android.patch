@@ -1498,7 +1498,10 @@ diff --git a/crates/horizon-mod-wasm/src/lib.rs b/crates/horizon-mod-wasm/src/li
 +                .map(std::path::PathBuf::from)
 +                .and_then(|path| std::fs::read(path).ok())
 +                .or_else(|| std::env::current_exe().ok()
-+                    .and_then(|exe| std::fs::read(exe.with_file_name("horizon-wasm-std.wasm")).ok()));
++                    .and_then(|exe| std::fs::read(exe.with_file_name("horizon-wasm-std.wasm")).ok()))
++                // Android's NativeActivity executable is Android's linker, not our APK.
++                // Embed the generated member as a reliable final fallback.
++                .or_else(|| Some(include_bytes!("horizon-wasm-std.wasm").to_vec()));
 diff --git a/crates/horizon-android/src/lib.rs b/crates/horizon-android/src/lib.rs
 --- a/crates/horizon-android/src/lib.rs
 +++ b/crates/horizon-android/src/lib.rs
