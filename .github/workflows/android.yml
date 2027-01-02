@@ -246,7 +246,11 @@ jobs:
               raise SystemExit("Expected one Android HORIZON_HOME setup")
           android.write_text(source.replace(old, new, 1), encoding="utf-8")
           PY
-          if ! grep -A1 '^name = "winit"
+          if ! grep -A1 'name = "winit"' horizon/Cargo.lock | grep -q 'version = "0.30.13"'; then
+            echo "::error::Unsupported winit version"
+            exit 1
+          fi
+
           mkdir -p android/app/src/main/assets
           # Android's std filesystem lock may report Unsupported. Keep the same
           # narrow fallback used by the on-device source build, but compile it here.
