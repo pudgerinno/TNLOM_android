@@ -13,35 +13,11 @@ import android.view.WindowManager;
 public class MainActivity extends NativeActivity {
     @Override
     protected void onCreate(Bundle state) {
-        installWasmStandardLibrary();
         super.onCreate(state);
         hideSystemBars();
         preferHighestRefreshRate();
         watchGamepads();
         keepProcessAlive(true);
-    }
-
-    /** Copies the WASM std member before NativeActivity starts the native game thread. */
-    private void installWasmStandardLibrary() {
-        java.io.File game = new java.io.File(getFilesDir(), "game");
-        java.io.File target = new java.io.File(game, "horizon-wasm-std.wasm");
-        if (target.isFile() && target.length() > 8) return;
-        if (!game.isDirectory() && !game.mkdirs()) {
-            android.util.Log.e("Horizon", "Could not create game directory for WASM std");
-            return;
-        }
-        java.io.File temp = new java.io.File(game, "horizon-wasm-std.wasm.part");
-        try (java.io.InputStream in = getAssets().open("horizon-wasm-std.wasm");
-             java.io.FileOutputStream out = new java.io.FileOutputStream(temp)) {
-            byte[] buffer = new byte[16384];
-            for (int n; (n = in.read(buffer)) != -1; ) out.write(buffer, 0, n);
-            out.getFD().sync();
-            if (target.exists() && !target.delete()) throw new java.io.IOException("cannot replace old WASM std");
-            if (!temp.renameTo(target)) throw new java.io.IOException("cannot publish WASM std");
-        } catch (java.io.IOException e) {
-            temp.delete();
-            android.util.Log.e("Horizon", "Could not install WASM standard library", e);
-        }
     }
 
     @Override
