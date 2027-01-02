@@ -246,7 +246,722 @@ jobs:
               raise SystemExit("Expected one Android HORIZON_HOME setup")
           android.write_text(source.replace(old, new, 1), encoding="utf-8")
           PY
-          if ! grep -A1 '^name = "winit"            echo "::error::Unsupported winit version"
+          if ! grep -A1 '^name = "winit"            exit 1
+          fi
+
+          mkdir -p android/app/src/main/assets
+          # Android's std filesystem lock may report Unsupported. Keep the same
+          # narrow fallback used by the on-device source build, but compile it here.
+          python3 - <<'PY'
+          from pathlib import Path
+          path = Path("horizon/crates/horizon-prepare/src/lib.rs")
+          source = path.read_text(encoding="utf-8")
+          old = "Err(fs::TryLockError::Error(e)) => return Err(error(e)),"
+          new = (
+              "Err(fs::TryLockError::Error(e)) if e.kind() == std::io::ErrorKind::Unsupported => {}\n        "
+              + old
+          )
+          count = source.count(old)
+          if count != 1:
+              raise SystemExit(f"Expected one horizon-prepare lock anchor, found {count}")
+          path.write_text(source.replace(old, new, 1), encoding="utf-8")
+          PY
+
+          # Keep Horizon's normal Command::new(java): the bundled termux-exec
+          # preload routes app-private executables through linker64 and exports
+          # TERMUX_EXEC__PROC_SELF_EXE. The proc-self-exe shim below fixes the
+          # OpenJDK launcher lookup without manually nesting linker64.
+          schema="$(sed -nE 's/^pub const SCHEMA: i64 = ([0-9]+);$/\1/p' horizon/crates/horizon-prepare/src/lib.rs | head -1)"
+          [[ "$schema" =~ ^[1-9][0-9]*$ ]] || {
+            echo "::error::Не удалось определить schema ресурсов в Horizon $full"
+            exit 1
+          }
+          printf '%s\n%s\n' "$label" "$full" > android/app/src/main/assets/horizon_version.txt
+          printf '%s\n' "$schema" > android/app/src/main/assets/horizon_resource_schema.txt
+          cp phone/prepare_on_phone.py android/app/src/main/assets/prepare_on_phone.py
+          echo "label=$label" >> "$GITHUB_OUTPUT"
+          echo "commit=$full" >> "$GITHUB_OUTPUT"
+          echo "release_tag=android-${full:0:12}" >> "$GITHUB_OUTPUT"
+
+          curl -sSfL https://static.crates.io/crates/winit/winit-0.30.13.crate -o winit.crate
+          mkdir -p horizon/third_party/winit
+          tar -xzf winit.crate -C horizon/third_party/winit --strip-components=1
+          patch -d horizon/third_party/winit -p1 < patches/winit-gamepad.patch
+          patch -d horizon/third_party/winit -p1 < patches/winit-lifecycle.patch
+          patch -d horizon/third_party/winit -p1 < patches/winit-pointers.patch
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Validate NDK version
+        shell: bash
+        run: |
+          [[ "$NDK_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
+            echo "::error::NDK version must look like 26.3.11579264"; exit 1;
+          }
+
+      - name: Install Android SDK components
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          # sdkmanager exits normally after accepting input; `yes` then gets
+          # SIGPIPE. Preserve sdkmanager's exit code without letting that
+          # expected SIGPIPE fail the step under pipefail.
+          set +o pipefail
+          yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$SDK" \
+            "ndk;$NDK_VERSION" "platforms;android-34" "build-tools;34.0.0"
+          sdkmanager_status=${PIPESTATUS[1]}
+          set -o pipefail
+          if [ "$sdkmanager_status" -ne 0 ]; then
+            echo "::error::sdkmanager завершился с кодом $sdkmanager_status"
+            exit "$sdkmanager_status"
+          fi
+          test -d "$SDK/ndk/$NDK_VERSION" || {
+            echo "::error::NDK $NDK_VERSION не найден после установки"
+            exit 1
+          }
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+          components: rust-src
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: horizon
+
+      - run: cargo install cargo-ndk --locked
+
+      - name: Build Horizon Android native library
+        working-directory: horizon
+        env:
+          RUSTC_BOOTSTRAP: "1"
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          export ANDROID_NDK_HOME="$SDK/ndk/$NDK_VERSION"
+          mkdir -p ../android/app/src/main/jniLibs
+          TOOLS="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          BUILTINS=$("$TOOLS/aarch64-linux-android28-clang" --print-libgcc-file-name)
+          export RUSTFLAGS="-Zhas-thread-local=yes -Clink-arg=$BUILTINS"
+          cargo ndk -t arm64-v8a -o ../android/app/src/main/jniLibs build \
+            --release -p horizon-android --no-default-features \
+            -Zbuild-std=std,panic_abort,panic_unwind
+          if "$TOOLS/llvm-readelf" --dyn-syms -W \
+              ../android/app/src/main/jniLibs/arm64-v8a/libhorizon_android.so \
+              | grep -E "UND +__emutls"; then
+            echo "::error::unresolved thread-local helper"; exit 1
+          fi
+
+          # WASM mods need the game's shared Rust std member beside the executable.
+          # Android loads it through HORIZON_WASM_STD in the patched loader.
+          cargo run --locked -p cargo-horizon-mod -- wasm-std ../android/app/src/main/assets/horizon-wasm-std.wasm
+          test -s ../android/app/src/main/assets/horizon-wasm-std.wasm
+
+          # Prebuild the resource preparer for Android ARM64. This removes the
+          # multi-minute Rust/Cargo compilation from the user's first phone run.
+          unset RUSTFLAGS
+          cargo ndk -t arm64-v8a build --release -p horizon-prepare --bin horizon-prepare
+          PREPARER="target/aarch64-linux-android/release/horizon-prepare"
+          test -s "$PREPARER" || {
+            echo "::error::Android horizon-prepare binary was not produced"; exit 1;
+          }
+          "$TOOLS/llvm-readelf" -h "$PREPARER" | grep -q 'Machine:.*AArch64'
+          install -m 755 "$PREPARER" ../android/app/src/main/assets/horizon-prepare
+
+      - name: Bundle Java 25 runtime
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # The Rust build produces a large target tree. All runtime artifacts
+          # have already been copied into android/{jniLibs,assets}, so reclaim
+          # Cargo's intermediate objects before unpacking the JDK on the runner.
+          rm -rf horizon/target
+          echo "Disk space before JDK packaging:"
+          df -h .
+          df -i .
+          gh release download jre25 -R MDTCopper/android-openjdk -D jre-dl
+          mkdir jre
+          # Pin the official release asset digests before decompression. This is
+          # more useful than xz -t alone, which failed on the hosted runner without
+          # producing diagnostics (exit 74), while the same tar extraction passed
+          # in the earlier successful build.
+          echo "Checking official JDK 25 release asset hashes..."
+          echo "2a31aa717cdcc5459246ccc3adee71ac40eea0bc424c4c3292bd4bd76edd1b78  jre-dl/universal.tar.xz" | sha256sum --check -
+          echo "45a8af868da18964ffbdbb0abe505210aff1af1fc61599483f8c3d5f34b7e491  jre-dl/bin-arm64.tar.xz" | sha256sum --check -
+          # Decompress to a real tar file first, then inspect/extract it separately.
+          # The previous xz|tar pipeline returned opaque exit 74; separating the
+          # processes preserves their individual exit codes and stderr.
+          set +e
+          xz --threads=1 --decompress --stdout jre-dl/universal.tar.xz > jre-universal.tar
+          universal_xz_status=$?
+          set -e
+          echo "Universal JDK xz exit code: $universal_xz_status"
+          if [ "$universal_xz_status" -ne 0 ]; then
+            echo "::error::Could not decompress universal JDK archive"
+            ls -lh jre-dl/universal.tar.xz jre-universal.tar 2>&1 || true
+            exit "$universal_xz_status"
+          fi
+          set +e
+          tar -tf jre-universal.tar > universal-files.txt 2> universal-tar-list.err
+          universal_list_status=$?
+          set -e
+          echo "Universal JDK tar-list exit code: $universal_list_status"
+          if [ "$universal_list_status" -ne 0 ]; then
+            cat universal-tar-list.err
+            exit "$universal_list_status"
+          fi
+          set +e
+          tar -xf jre-universal.tar -C jre 2> universal-tar-extract.err
+          universal_extract_status=$?
+          set -e
+          echo "Universal JDK tar-extract exit code: $universal_extract_status"
+          if [ "$universal_extract_status" -ne 0 ]; then
+            cat universal-tar-extract.err
+            df -h .
+            df -i .
+            exit "$universal_extract_status"
+          fi
+          chmod -R u+rwX jre
+
+          # The ARM64 archive is pinned by the official SHA-256 above.
+          bin="jre-dl/bin-arm64.tar.xz"
+          echo "Using ARM64 JRE archive: $(basename "$bin")"
+          set +e
+          xz --threads=1 --decompress --stdout "$bin" > jre-arm64.tar
+          arm64_xz_status=$?
+          set -e
+          echo "ARM64 JDK xz exit code: $arm64_xz_status"
+          if [ "$arm64_xz_status" -ne 0 ]; then
+            echo "::error::Could not decompress ARM64 JDK archive"
+            ls -lh "$bin" jre-arm64.tar 2>&1 || true
+            sha256sum "$bin"
+            exit "$arm64_xz_status"
+          fi
+          set +e
+          tar -tf jre-arm64.tar > arm64-files.txt 2> arm64-tar-list.err
+          arm64_list_status=$?
+          set -e
+          echo "ARM64 JDK tar-list exit code: $arm64_list_status"
+          if [ "$arm64_list_status" -ne 0 ]; then
+            cat arm64-tar-list.err
+            exit "$arm64_list_status"
+          fi
+          set +e
+          tar -xf jre-arm64.tar -C jre 2> arm64-tar-extract.err
+          arm64_extract_status=$?
+          set -e
+          echo "ARM64 JDK tar-extract exit code: $arm64_extract_status"
+          if [ "$arm64_extract_status" -ne 0 ]; then
+            cat arm64-tar-extract.err
+            df -h .
+            df -i .
+            ls -lad jre jre/bin jre/lib 2>&1 || true
+            exit "$arm64_extract_status"
+          fi
+          echo "JDK extraction complete; validating required launcher files..."
+          libjli="$(find jre -name libjli.so -print -quit)"
+          test -n "$libjli"
+          echo "Found JDK launcher library: $libjli"
+
+          mkdir -p android/app/src/main/assets android/app/src/main/jniLibs/arm64-v8a
+          echo "[JDK 1/5] Packaging extracted JRE into APK assets..."
+          set +e
+          (cd jre && zip -qr ../android/app/src/main/assets/jre.zip .)
+          zip_status=$?
+          set -e
+          echo "JRE zip exit code: $zip_status"
+          if [ "$zip_status" -ne 0 ]; then
+            echo "::error::JRE ZIP packaging failed with exit code $zip_status"
+            df -h .
+            ls -lh android/app/src/main/assets/jre.zip 2>&1 || true
+            exit "$zip_status"
+          fi
+          test -s android/app/src/main/assets/jre.zip
+          echo "JRE ZIP size: $(du -h android/app/src/main/assets/jre.zip | cut -f1)"
+
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          TOOLS="$SDK/ndk/$NDK_VERSION/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          echo "[JDK 2/5] Compiling Java process launcher..."
+          set +e
+          "$TOOLS/aarch64-linux-android28-clang" \
+            -O2 -Wall android/app/src/main/c/javarun.c \
+            -o android/app/src/main/jniLibs/arm64-v8a/libjavarun.so -ldl
+          javarun_status=$?
+          set -e
+          echo "Java launcher compile exit code: $javarun_status"
+          if [ "$javarun_status" -ne 0 ]; then
+            echo "::error::Could not compile libjavarun.so"
+            exit "$javarun_status"
+          fi
+
+          # OpenJDK reads /proc/self/exe to locate its launcher. When Android's
+          # linker64 starts an app-private ELF, this symlink points at linker64.
+          # This preload uses TERMUX_EXEC__PROC_SELF_EXE to restore the real path.
+          echo "[JDK 3/5] Compiling Android proc-self-exe compatibility shim..."
+          set +e
+          "$TOOLS/aarch64-linux-android28-clang" \
+            -shared -fPIC -O2 -Wall -Wextra \
+            android/app/src/main/c/termux_proc_self_exe.c \
+            -o android/app/src/main/assets/libtermux-proc-self-exe.so
+          shim_status=$?
+          set -e
+          echo "proc-self-exe shim compile exit code: $shim_status"
+          if [ "$shim_status" -ne 0 ]; then
+            echo "::error::Could not compile libtermux-proc-self-exe.so"
+            exit "$shim_status"
+          fi
+
+          echo "[JDK 4/5] Checking ARM64 ELF header..."
+          "$TOOLS/llvm-readelf" -h android/app/src/main/assets/libtermux-proc-self-exe.so \
+            > proc-self-exe-header.txt
+          grep -Eq 'Machine:.*AArch64' proc-self-exe-header.txt
+          echo "ELF architecture check passed."
+
+          echo "[JDK 5/5] Checking readlink interposition symbols..."
+          "$TOOLS/llvm-readelf" -Ws android/app/src/main/assets/libtermux-proc-self-exe.so \
+            > proc-self-exe-symbols.txt
+          grep -q 'readlink' proc-self-exe-symbols.txt
+          grep -q 'readlinkat' proc-self-exe-symbols.txt
+          echo "ELF symbol checks passed."
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.7"
+
+      - name: Build APK
+        working-directory: android
+        run: gradle --no-daemon assembleDebug
+
+      - name: Prepare and verify release assets
+        id: assets
+        env:
+          LABEL: ${{ steps.source.outputs.label }}
+          COMMIT: ${{ steps.source.outputs.commit }}
+        run: |
+          set -euo pipefail
+          mkdir -p release
+          apk="$(find android/app/build/outputs/apk/debug -maxdepth 1 -name '*.apk' -print -quit)"
+          test -n "$apk"
+          cp "$apk" "release/Horizon-${LABEL}.apk"
+          (cd release && sha256sum "Horizon-${LABEL}.apk" > SHA256SUMS)
+          python3 - <<'PY'
+          import json, os
+          manifest = {
+              "schema": 1,
+              "app": "TNLOM Horizon Android",
+              "horizon_label": os.environ["LABEL"],
+              "horizon_commit": os.environ["COMMIT"],
+              "apk": f'Horizon-{os.environ["LABEL"]}.apk',
+              "resources": None,
+              "build": {
+                  "repository": os.environ["GITHUB_REPOSITORY"],
+                  "run_id": os.environ["GITHUB_RUN_ID"],
+                  "run_number": int(os.environ["GITHUB_RUN_NUMBER"]),
+                  "ndk": os.environ["NDK_VERSION"]
+              },
+              "note": "Game resources are not generated or redistributed by this workflow."
+          }
+          with open("release/manifest.json", "w", encoding="utf-8") as f:
+              json.dump(manifest, f, ensure_ascii=False, indent=2)
+              f.write("\n")
+          PY
+          unzip -t "release/Horizon-${LABEL}.apk" >/dev/null
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          APKSIGNER="$SDK/build-tools/34.0.0/apksigner"
+          "$APKSIGNER" verify --verbose "release/Horizon-${LABEL}.apk"
+          unzip -l "release/Horizon-${LABEL}.apk" | grep -q 'lib/arm64-v8a/libhorizon_android.so'
+          unzip -l "release/Horizon-${LABEL}.apk" | grep -q 'assets/jre.zip'
+          unzip -l "release/Horizon-${LABEL}.apk" | grep -q 'assets/libtermux-proc-self-exe.so'
+          unzip -l "release/Horizon-${LABEL}.apk" | grep -q 'assets/prepare_on_phone.py'
+          unzip -l "release/Horizon-${LABEL}.apk" | grep -q 'assets/horizon-prepare'
+          unzip -l "release/Horizon-${LABEL}.apk" | grep -q 'assets/horizon-wasm-std.wasm'
+          unzip -l "release/Horizon-${LABEL}.apk" | grep -q 'assets/horizon_resource_schema.txt'
+          (cd release && sha256sum -c SHA256SUMS)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: horizon-android-release-${{ github.run_number }}
+          path: release/*
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish GitHub Release
+        if: github.event_name == 'workflow_dispatch'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.source.outputs.release_tag }}
+          name: Horizon Android · ${{ steps.source.outputs.label }}
+          target_commitish: ${{ github.sha }}
+          generate_release_notes: true
+          files: |
+            release/*.apk
+            release/SHA256SUMS
+            release/manifest.json
+ horizon/Cargo.lock | grep -q 'version = "0.30.13"'; then
+            echo "::error::Unsupported winit version"
+            exit 1
+          fi
+
+          mkdir -p android/app/src/main/assets
+          # Android's std filesystem lock may report Unsupported. Keep the same
+          # narrow fallback used by the on-device source build, but compile it here.
+          python3 - <<'PY'
+          from pathlib import Path
+          path = Path("horizon/crates/horizon-prepare/src/lib.rs")
+          source = path.read_text(encoding="utf-8")
+          old = "Err(fs::TryLockError::Error(e)) => return Err(error(e)),"
+          new = (
+              "Err(fs::TryLockError::Error(e)) if e.kind() == std::io::ErrorKind::Unsupported => {}\n        "
+              + old
+          )
+          count = source.count(old)
+          if count != 1:
+              raise SystemExit(f"Expected one horizon-prepare lock anchor, found {count}")
+          path.write_text(source.replace(old, new, 1), encoding="utf-8")
+          PY
+
+          # Keep Horizon's normal Command::new(java): the bundled termux-exec
+          # preload routes app-private executables through linker64 and exports
+          # TERMUX_EXEC__PROC_SELF_EXE. The proc-self-exe shim below fixes the
+          # OpenJDK launcher lookup without manually nesting linker64.
+          schema="$(sed -nE 's/^pub const SCHEMA: i64 = ([0-9]+);$/\1/p' horizon/crates/horizon-prepare/src/lib.rs | head -1)"
+          [[ "$schema" =~ ^[1-9][0-9]*$ ]] || {
+            echo "::error::Не удалось определить schema ресурсов в Horizon $full"
+            exit 1
+          }
+          printf '%s\n%s\n' "$label" "$full" > android/app/src/main/assets/horizon_version.txt
+          printf '%s\n' "$schema" > android/app/src/main/assets/horizon_resource_schema.txt
+          cp phone/prepare_on_phone.py android/app/src/main/assets/prepare_on_phone.py
+          echo "label=$label" >> "$GITHUB_OUTPUT"
+          echo "commit=$full" >> "$GITHUB_OUTPUT"
+          echo "release_tag=android-${full:0:12}" >> "$GITHUB_OUTPUT"
+
+          curl -sSfL https://static.crates.io/crates/winit/winit-0.30.13.crate -o winit.crate
+          mkdir -p horizon/third_party/winit
+          tar -xzf winit.crate -C horizon/third_party/winit --strip-components=1
+          patch -d horizon/third_party/winit -p1 < patches/winit-gamepad.patch
+          patch -d horizon/third_party/winit -p1 < patches/winit-lifecycle.patch
+          patch -d horizon/third_party/winit -p1 < patches/winit-pointers.patch
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Validate NDK version
+        shell: bash
+        run: |
+          [[ "$NDK_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
+            echo "::error::NDK version must look like 26.3.11579264"; exit 1;
+          }
+
+      - name: Install Android SDK components
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          # sdkmanager exits normally after accepting input; `yes` then gets
+          # SIGPIPE. Preserve sdkmanager's exit code without letting that
+          # expected SIGPIPE fail the step under pipefail.
+          set +o pipefail
+          yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$SDK" \
+            "ndk;$NDK_VERSION" "platforms;android-34" "build-tools;34.0.0"
+          sdkmanager_status=${PIPESTATUS[1]}
+          set -o pipefail
+          if [ "$sdkmanager_status" -ne 0 ]; then
+            echo "::error::sdkmanager завершился с кодом $sdkmanager_status"
+            exit "$sdkmanager_status"
+          fi
+          test -d "$SDK/ndk/$NDK_VERSION" || {
+            echo "::error::NDK $NDK_VERSION не найден после установки"
+            exit 1
+          }
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+          components: rust-src
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: horizon
+
+      - run: cargo install cargo-ndk --locked
+
+      - name: Build Horizon Android native library
+        working-directory: horizon
+        env:
+          RUSTC_BOOTSTRAP: "1"
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          export ANDROID_NDK_HOME="$SDK/ndk/$NDK_VERSION"
+          mkdir -p ../android/app/src/main/jniLibs
+          TOOLS="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          BUILTINS=$("$TOOLS/aarch64-linux-android28-clang" --print-libgcc-file-name)
+          export RUSTFLAGS="-Zhas-thread-local=yes -Clink-arg=$BUILTINS"
+          cargo ndk -t arm64-v8a -o ../android/app/src/main/jniLibs build \
+            --release -p horizon-android --no-default-features \
+            -Zbuild-std=std,panic_abort,panic_unwind
+          if "$TOOLS/llvm-readelf" --dyn-syms -W \
+              ../android/app/src/main/jniLibs/arm64-v8a/libhorizon_android.so \
+              | grep -E "UND +__emutls"; then
+            echo "::error::unresolved thread-local helper"; exit 1
+          fi
+
+          # WASM mods need the game's shared Rust std member beside the executable.
+          # Android loads it through HORIZON_WASM_STD in the patched loader.
+          cargo run --locked -p cargo-horizon-mod -- wasm-std ../android/app/src/main/assets/horizon-wasm-std.wasm
+          test -s ../android/app/src/main/assets/horizon-wasm-std.wasm
+
+          # Prebuild the resource preparer for Android ARM64. This removes the
+          # multi-minute Rust/Cargo compilation from the user's first phone run.
+          unset RUSTFLAGS
+          cargo ndk -t arm64-v8a build --release -p horizon-prepare --bin horizon-prepare
+          PREPARER="target/aarch64-linux-android/release/horizon-prepare"
+          test -s "$PREPARER" || {
+            echo "::error::Android horizon-prepare binary was not produced"; exit 1;
+          }
+          "$TOOLS/llvm-readelf" -h "$PREPARER" | grep -q 'Machine:.*AArch64'
+          install -m 755 "$PREPARER" ../android/app/src/main/assets/horizon-prepare
+
+      - name: Bundle Java 25 runtime
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # The Rust build produces a large target tree. All runtime artifacts
+          # have already been copied into android/{jniLibs,assets}, so reclaim
+          # Cargo's intermediate objects before unpacking the JDK on the runner.
+          rm -rf horizon/target
+          echo "Disk space before JDK packaging:"
+          df -h .
+          df -i .
+          gh release download jre25 -R MDTCopper/android-openjdk -D jre-dl
+          mkdir jre
+          # Pin the official release asset digests before decompression. This is
+          # more useful than xz -t alone, which failed on the hosted runner without
+          # producing diagnostics (exit 74), while the same tar extraction passed
+          # in the earlier successful build.
+          echo "Checking official JDK 25 release asset hashes..."
+          echo "2a31aa717cdcc5459246ccc3adee71ac40eea0bc424c4c3292bd4bd76edd1b78  jre-dl/universal.tar.xz" | sha256sum --check -
+          echo "45a8af868da18964ffbdbb0abe505210aff1af1fc61599483f8c3d5f34b7e491  jre-dl/bin-arm64.tar.xz" | sha256sum --check -
+          # Decompress to a real tar file first, then inspect/extract it separately.
+          # The previous xz|tar pipeline returned opaque exit 74; separating the
+          # processes preserves their individual exit codes and stderr.
+          set +e
+          xz --threads=1 --decompress --stdout jre-dl/universal.tar.xz > jre-universal.tar
+          universal_xz_status=$?
+          set -e
+          echo "Universal JDK xz exit code: $universal_xz_status"
+          if [ "$universal_xz_status" -ne 0 ]; then
+            echo "::error::Could not decompress universal JDK archive"
+            ls -lh jre-dl/universal.tar.xz jre-universal.tar 2>&1 || true
+            exit "$universal_xz_status"
+          fi
+          set +e
+          tar -tf jre-universal.tar > universal-files.txt 2> universal-tar-list.err
+          universal_list_status=$?
+          set -e
+          echo "Universal JDK tar-list exit code: $universal_list_status"
+          if [ "$universal_list_status" -ne 0 ]; then
+            cat universal-tar-list.err
+            exit "$universal_list_status"
+          fi
+          set +e
+          tar -xf jre-universal.tar -C jre 2> universal-tar-extract.err
+          universal_extract_status=$?
+          set -e
+          echo "Universal JDK tar-extract exit code: $universal_extract_status"
+          if [ "$universal_extract_status" -ne 0 ]; then
+            cat universal-tar-extract.err
+            df -h .
+            df -i .
+            exit "$universal_extract_status"
+          fi
+          chmod -R u+rwX jre
+
+          # The ARM64 archive is pinned by the official SHA-256 above.
+          bin="jre-dl/bin-arm64.tar.xz"
+          echo "Using ARM64 JRE archive: $(basename "$bin")"
+          set +e
+          xz --threads=1 --decompress --stdout "$bin" > jre-arm64.tar
+          arm64_xz_status=$?
+          set -e
+          echo "ARM64 JDK xz exit code: $arm64_xz_status"
+          if [ "$arm64_xz_status" -ne 0 ]; then
+            echo "::error::Could not decompress ARM64 JDK archive"
+            ls -lh "$bin" jre-arm64.tar 2>&1 || true
+            sha256sum "$bin"
+            exit "$arm64_xz_status"
+          fi
+          set +e
+          tar -tf jre-arm64.tar > arm64-files.txt 2> arm64-tar-list.err
+          arm64_list_status=$?
+          set -e
+          echo "ARM64 JDK tar-list exit code: $arm64_list_status"
+          if [ "$arm64_list_status" -ne 0 ]; then
+            cat arm64-tar-list.err
+            exit "$arm64_list_status"
+          fi
+          set +e
+          tar -xf jre-arm64.tar -C jre 2> arm64-tar-extract.err
+          arm64_extract_status=$?
+          set -e
+          echo "ARM64 JDK tar-extract exit code: $arm64_extract_status"
+          if [ "$arm64_extract_status" -ne 0 ]; then
+            cat arm64-tar-extract.err
+            df -h .
+            df -i .
+            ls -lad jre jre/bin jre/lib 2>&1 || true
+            exit "$arm64_extract_status"
+          fi
+          echo "JDK extraction complete; validating required launcher files..."
+          libjli="$(find jre -name libjli.so -print -quit)"
+          test -n "$libjli"
+          echo "Found JDK launcher library: $libjli"
+
+          mkdir -p android/app/src/main/assets android/app/src/main/jniLibs/arm64-v8a
+          echo "[JDK 1/5] Packaging extracted JRE into APK assets..."
+          set +e
+          (cd jre && zip -qr ../android/app/src/main/assets/jre.zip .)
+          zip_status=$?
+          set -e
+          echo "JRE zip exit code: $zip_status"
+          if [ "$zip_status" -ne 0 ]; then
+            echo "::error::JRE ZIP packaging failed with exit code $zip_status"
+            df -h .
+            ls -lh android/app/src/main/assets/jre.zip 2>&1 || true
+            exit "$zip_status"
+          fi
+          test -s android/app/src/main/assets/jre.zip
+          echo "JRE ZIP size: $(du -h android/app/src/main/assets/jre.zip | cut -f1)"
+
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          TOOLS="$SDK/ndk/$NDK_VERSION/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          echo "[JDK 2/5] Compiling Java process launcher..."
+          set +e
+          "$TOOLS/aarch64-linux-android28-clang" \
+            -O2 -Wall android/app/src/main/c/javarun.c \
+            -o android/app/src/main/jniLibs/arm64-v8a/libjavarun.so -ldl
+          javarun_status=$?
+          set -e
+          echo "Java launcher compile exit code: $javarun_status"
+          if [ "$javarun_status" -ne 0 ]; then
+            echo "::error::Could not compile libjavarun.so"
+            exit "$javarun_status"
+          fi
+
+          # OpenJDK reads /proc/self/exe to locate its launcher. When Android's
+          # linker64 starts an app-private ELF, this symlink points at linker64.
+          # This preload uses TERMUX_EXEC__PROC_SELF_EXE to restore the real path.
+          echo "[JDK 3/5] Compiling Android proc-self-exe compatibility shim..."
+          set +e
+          "$TOOLS/aarch64-linux-android28-clang" \
+            -shared -fPIC -O2 -Wall -Wextra \
+            android/app/src/main/c/termux_proc_self_exe.c \
+            -o android/app/src/main/assets/libtermux-proc-self-exe.so
+          shim_status=$?
+          set -e
+          echo "proc-self-exe shim compile exit code: $shim_status"
+          if [ "$shim_status" -ne 0 ]; then
+            echo "::error::Could not compile libtermux-proc-self-exe.so"
+            exit "$shim_status"
+          fi
+
+          echo "[JDK 4/5] Checking ARM64 ELF header..."
+          "$TOOLS/llvm-readelf" -h android/app/src/main/assets/libtermux-proc-self-exe.so \
+            > proc-self-exe-header.txt
+          grep -Eq 'Machine:.*AArch64' proc-self-exe-header.txt
+          echo "ELF architecture check passed."
+
+          echo "[JDK 5/5] Checking readlink interposition symbols..."
+          "$TOOLS/llvm-readelf" -Ws android/app/src/main/assets/libtermux-proc-self-exe.so \
+            > proc-self-exe-symbols.txt
+          grep -q 'readlink' proc-self-exe-symbols.txt
+          grep -q 'readlinkat' proc-self-exe-symbols.txt
+          echo "ELF symbol checks passed."
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.7"
+
+      - name: Build APK
+        working-directory: android
+        run: gradle --no-daemon assembleDebug
+
+      - name: Prepare and verify release assets
+        id: assets
+        env:
+          LABEL: ${{ steps.source.outputs.label }}
+          COMMIT: ${{ steps.source.outputs.commit }}
+        run: |
+          set -euo pipefail
+          mkdir -p release
+          apk="$(find android/app/build/outputs/apk/debug -maxdepth 1 -name '*.apk' -print -quit)"
+          test -n "$apk"
+          cp "$apk" "release/Horizon-${LABEL}.apk"
+          (cd release && sha256sum "Horizon-${LABEL}.apk" > SHA256SUMS)
+          python3 - <<'PY'
+          import json, os
+          manifest = {
+              "schema": 1,
+              "app": "TNLOM Horizon Android",
+              "horizon_label": os.environ["LABEL"],
+              "horizon_commit": os.environ["COMMIT"],
+              "apk": f'Horizon-{os.environ["LABEL"]}.apk',
+              "resources": None,
+              "build": {
+                  "repository": os.environ["GITHUB_REPOSITORY"],
+                  "run_id": os.environ["GITHUB_RUN_ID"],
+                  "run_number": int(os.environ["GITHUB_RUN_NUMBER"]),
+                  "ndk": os.environ["NDK_VERSION"]
+              },
+              "note": "Game resources are not generated or redistributed by this workflow."
+          }
+          with open("release/manifest.json", "w", encoding="utf-8") as f:
+              json.dump(manifest, f, ensure_ascii=False, indent=2)
+              f.write("\n")
+          PY
+          unzip -t "release/Horizon-${LABEL}.apk" >/dev/null
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          APKSIGNER="$SDK/build-tools/34.0.0/apksigner"
+          "$APKSIGNER" verify --verbose "release/Horizon-${LABEL}.apk"
+          unzip -l "release/Horizon-${LABEL}.apk" | grep -q 'lib/arm64-v8a/libhorizon_android.so'
+          unzip -l "release/Horizon-${LABEL}.apk" | grep -q 'assets/jre.zip'
+          unzip -l "release/Horizon-${LABEL}.apk" | grep -q 'assets/libtermux-proc-self-exe.so'
+          unzip -l "release/Horizon-${LABEL}.apk" | grep -q 'assets/prepare_on_phone.py'
+          unzip -l "release/Horizon-${LABEL}.apk" | grep -q 'assets/horizon-prepare'
+          unzip -l "release/Horizon-${LABEL}.apk" | grep -q 'assets/horizon-wasm-std.wasm'
+          unzip -l "release/Horizon-${LABEL}.apk" | grep -q 'assets/horizon_resource_schema.txt'
+          (cd release && sha256sum -c SHA256SUMS)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: horizon-android-release-${{ github.run_number }}
+          path: release/*
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish GitHub Release
+        if: github.event_name == 'workflow_dispatch'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.source.outputs.release_tag }}
+          name: Horizon Android · ${{ steps.source.outputs.label }}
+          target_commitish: ${{ github.sha }}
+          generate_release_notes: true
+          files: |
+            release/*.apk
+            release/SHA256SUMS
+            release/manifest.json
+ horizon/Cargo.lock | grep -q 'version = "0.30.13"'; then
+            echo "::error::Unsupported winit version"
             exit 1
           fi
 
