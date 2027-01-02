@@ -13,11 +13,29 @@ import android.view.WindowManager;
 public class MainActivity extends NativeActivity {
     @Override
     protected void onCreate(Bundle state) {
+        installWasmStandardLibrary();
         super.onCreate(state);
         hideSystemBars();
         preferHighestRefreshRate();
         watchGamepads();
         keepProcessAlive(true);
+    }
+
+
+    /** Keep Horizon's shared WASM standard library in the app-private game directory. */
+    private void installWasmStandardLibrary() {
+        java.io.File gameDir = new java.io.File(getFilesDir(), "game");
+        if (!gameDir.isDirectory() && !gameDir.mkdirs()) return;
+        java.io.File target = new java.io.File(gameDir, "horizon-wasm-std.wasm");
+        try (java.io.InputStream in = getAssets().open("horizon-wasm-std.wasm");
+             java.io.FileOutputStream out = new java.io.FileOutputStream(target)) {
+            byte[] buffer = new byte[32768];
+            int count;
+            while ((count = in.read(buffer)) != -1) out.write(buffer, 0, count);
+            out.getFD().sync();
+        } catch (java.io.IOException e) {
+            android.util.Log.e("Horizon", "Could not install WASM standard library", e);
+        }
     }
 
     @Override
