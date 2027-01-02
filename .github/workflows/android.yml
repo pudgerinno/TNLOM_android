@@ -330,6 +330,11 @@ jobs:
             echo "::error::unresolved thread-local helper"; exit 1
           fi
 
+          # WASM mods need the game's shared Rust std member beside the executable.
+          # Android loads it through HORIZON_WASM_STD in the patched loader.
+          cargo run --locked -p cargo-horizon-mod -- wasm-std ../android/app/src/main/assets/horizon-wasm-std.wasm
+          test -s ../android/app/src/main/assets/horizon-wasm-std.wasm
+
           # Prebuild the resource preparer for Android ARM64. This removes the
           # multi-minute Rust/Cargo compilation from the user's first phone run.
           unset RUSTFLAGS
@@ -548,6 +553,7 @@ jobs:
           unzip -l "release/Horizon-${LABEL}.apk" | grep -q 'assets/libtermux-proc-self-exe.so'
           unzip -l "release/Horizon-${LABEL}.apk" | grep -q 'assets/prepare_on_phone.py'
           unzip -l "release/Horizon-${LABEL}.apk" | grep -q 'assets/horizon-prepare'
+          unzip -l "release/Horizon-${LABEL}.apk" | grep -q 'assets/horizon-wasm-std.wasm'
           unzip -l "release/Horizon-${LABEL}.apk" | grep -q 'assets/horizon_resource_schema.txt'
           (cd release && sha256sum -c SHA256SUMS)
 
