@@ -465,7 +465,7 @@ final class Catalog {
                 if (target.exists()) backup.delete();
                 else if (!backup.renameTo(target)) throw new IOException("не восстановить предыдущий файл мода");
             }
-            temp.delete();
+            // Keep the verified download: it is the source of the rename below.
             boolean hadTarget = target.exists();
             if (hadTarget && !target.renameTo(backup)) throw new IOException("не сохранить предыдущую версию");
             if (!temp.renameTo(target)) {
