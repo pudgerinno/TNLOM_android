@@ -1263,7 +1263,8 @@ index e230325f5b..f253583f45 100644
 +        id: WindowId,
 +        event: WindowEvent,
 +    ) {
-+        self.handle_window_event(event_loop, id, event, input_trace::InputOrigin::User);
++        // Use the outer event path too: it dispatches keyboard hooks to mods.
++        self.window_event(event_loop, id, event);
 +    }
 +
      pub(super) fn handle_window_event_as(
