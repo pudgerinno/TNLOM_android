@@ -1592,8 +1592,7 @@ public class LauncherActivity extends Activity {
         LinearLayout.LayoutParams headingTitleParams = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         headingTitleParams.topMargin = dp(3);
-        heading.addView(headingTitleParams == null ? headingText : headingText, headingTitleParams);
-        heading.addView(headingText);
+        heading.addView(headingText, headingTitleParams);
         add(content, heading, LinearLayout.LayoutParams.WRAP_CONTENT, 2);
         if (!subtitle.isEmpty()) {
             TextView sub = text(subtitle, 13, MUTED, false);
