@@ -59,8 +59,8 @@ public class EditorActivity extends Activity {
     /** Accent choices: name and colour. The first is the game's own default. */
     private static final String[] ACCENT_NAMES = {"Синий", "Красный", "Зелёный", "Золотой", "Фиолетовый",
             "Бирюзовый", "Розовый", "Белый"};
-    private static final int[] ACCENTS = {0xFF5B8CFF, 0xFFE5484D, 0xFF3DBE85, 0xFFF5C451, 0xFF8B6CFF,
-            0xFF2EC4D6, 0xFFFF6FB5, 0xFFFFFFFF};
+    private static final int[] ACCENTS = {0xFF55E5CF, 0xFF8D82FF, 0xFF52AFFF, 0xFFFFC46B,
+            0xFFFF7185, 0xFF69D8B8, 0xFFEE86C5, 0xFFF4F7FF};
 
     /** What a new button can send: the name on the button and the game's token. */
     private static final String[][] KEYS = keys();
@@ -173,7 +173,7 @@ public class EditorActivity extends Activity {
         saveButton.setBackground(pill(accent, 0, 20));
         toolbar = new HorizontalScrollView(this);
         toolbar.setHorizontalScrollBarEnabled(false);
-        toolbar.setBackground(pill(0xCC0E1116, 0, 0));
+        toolbar.setBackground(pill(0xE60B1321, 0x55344765, 0));
         toolbar.addView(bar);
         root.addView(toolbar, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP));
@@ -181,7 +181,7 @@ public class EditorActivity extends Activity {
         panel = new LinearLayout(this);
         panel.setOrientation(LinearLayout.VERTICAL);
         panel.setPadding(dp(14), dp(10), dp(14), dp(10));
-        panel.setBackground(pill(0xE6141922, 0xFF2F3947, 18));
+        panel.setBackground(pill(0xE6111C2D, 0xFF344A65, 20));
         panelTitle = label("", 15, true);
         panel.addView(panelTitle);
         sizeBar = slider(panel, "Размер", progress -> {
@@ -226,7 +226,7 @@ public class EditorActivity extends Activity {
         Button panelToggle = new Button(this);
         panelToggle.setText("☰");
         panelToggle.setTextColor(Color.WHITE);
-        panelToggle.setBackground(pill(0xCC0E1116, 0xFF2F3947, 20));
+        panelToggle.setBackground(pill(0xE60C1524, 0xFF344A65, 20));
         panelToggle.setOnClickListener(v -> {
             boolean show = toolbar.getVisibility() != View.VISIBLE;
             toolbar.setVisibility(show ? View.VISIBLE : View.GONE);
@@ -272,7 +272,7 @@ public class EditorActivity extends Activity {
     private TextView label(String text, int size, boolean bold) {
         TextView view = new TextView(this);
         view.setText(text);
-        view.setTextColor(0xFFECEBF5);
+        view.setTextColor(0xFFF4F7FF);
         view.setTextSize(size);
         if (bold) view.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
         return view;
@@ -283,8 +283,8 @@ public class EditorActivity extends Activity {
         b.setText(text);
         b.setAllCaps(false);
         b.setTextSize(13);
-        b.setTextColor(0xFFECEBF5);
-        b.setBackground(pill(0xFF1A2029, 0xFF2F3947, 20));
+        b.setTextColor(0xFFF4F7FF);
+        b.setBackground(pill(0xFF172338, 0xFF344A65, 18));
         b.setMinWidth(0);
         b.setMinimumWidth(0);
         b.setPadding(dp(14), 0, dp(14), 0);
@@ -307,7 +307,7 @@ public class EditorActivity extends Activity {
         LinearLayout row = new LinearLayout(this);
         row.setGravity(Gravity.CENTER_VERTICAL);
         TextView text = label(name, 12, false);
-        text.setTextColor(0xFF9A9AB0);
+        text.setTextColor(0xFF9BAAC2);
         row.addView(text, new LinearLayout.LayoutParams(dp(96), LinearLayout.LayoutParams.WRAP_CONTENT));
         SeekBar bar = new SeekBar(this);
         bar.setMax(100);
@@ -636,7 +636,7 @@ public class EditorActivity extends Activity {
         protected void onDraw(Canvas canvas) {
             float w = getWidth(), h = getHeight();
             // A stand-in for the game view: sky and ground, so the buttons are judged on a scene.
-            paint.setShader(new LinearGradient(0, 0, 0, h, 0xFF2A3F5F, 0xFF16202E, Shader.TileMode.CLAMP));
+            paint.setShader(new LinearGradient(0, 0, 0, h, 0xFF172943, 0xFF080D18, Shader.TileMode.CLAMP));
             canvas.drawRect(0, 0, w, h, paint);
             paint.setShader(null);
             if (snap) {
@@ -667,7 +667,7 @@ public class EditorActivity extends Activity {
                 float x = item.x * w, y = item.y * h, r = item.size * h / 2;
                 int alpha = item.hidden ? 40 : (int) (item.opacity * 255);
                 paint.setStyle(Paint.Style.FILL);
-                paint.setColor(0xFF08080D);
+                paint.setColor(0xFF070B14);
                 paint.setAlpha(alpha * 3 / 5);
                 canvas.drawCircle(x, y, r, paint);
                 paint.setStyle(Paint.Style.STROKE);

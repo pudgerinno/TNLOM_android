@@ -85,15 +85,16 @@ public class LauncherActivity extends Activity {
     private static final int MAX_RESOURCE_FILES = 100000;
     private static final long MAX_IMPORTED_PACKAGE = 512L << 20;
 
-    /* Two themes: background, sidebar, card, card border, button border, accent, second accent,
-       banner top, banner bottom. */
-    private static final String[] THEMES = {"Обычная", "Новогодняя"};
+    /* Visual system: graphite canvas, raised slate surfaces, signal-orange actions. */
+    private static final String[] THEMES = {"Signal", "Зимняя"};
     private static final int[][] COLORS = {
-        {0xFF0E1116, 0xFF141922, 0xFF1A2029, 0xFF262E3A, 0xFF2F3947, 0xFF5B8CFF, 0xFF7AA2FF, 0xFF24407A, 0xFF0E1116},
-        {0xFF0B1410, 0xFF101C16, 0xFF15251D, 0xFF234233, 0xFF2C5240, 0xFFE5484D, 0xFFF5C451, 0xFF9B1C24, 0xFF0B2A1B},
+        {0xFF101114, 0xFF17191E, 0xFF202329, 0xFF343941, 0xFF454C56,
+                0xFFFF6B3D, 0xFFFFC36A, 0xFF45251D, 0xFF24212B},
+        {0xFF101619, 0xFF182126, 0xFF222D33, 0xFF35444B, 0xFF4A5A62,
+                0xFFFF865C, 0xFF9ADBCB, 0xFF3B2924, 0xFF1E3031},
     };
-    private static final int TEXT = 0xFFECEBF5, MUTED = 0xFF7B7B92, OK = 0xFF34D399;
-    private static final int WARN = 0xFFFBBF24, BAD = 0xFFF87171;
+    private static final int TEXT = 0xFFF4F1EA, MUTED = 0xFFA0A3AA, OK = 0xFF8ED6B5;
+    private static final int WARN = 0xFFFFC36A, BAD = 0xFFFF7777;
 
     private final File shared = new File(Environment.getExternalStorageDirectory(), "Horizon");
 
@@ -129,11 +130,20 @@ public class LauncherActivity extends Activity {
         try (InputStream in = new FileInputStream(marker)) {
             byte[] bytes = new byte[128];
             int n = in.read(bytes);
-            return n > 0 && new String(bytes, 0, n, StandardCharsets.UTF_8).trim()
+            return n > 0 && markerText(new String(bytes, 0, n, StandardCharsets.UTF_8))
                     .equalsIgnoreCase(expected);
         } catch (IOException e) {
             return false;
         }
+    }
+
+    /** Accept legacy marker files that ended in the two literal characters "\\n". */
+    private String markerText(String value) {
+        String normalized = value == null ? "" : value.trim();
+        if (normalized.endsWith("\\n")) {
+            normalized = normalized.substring(0, normalized.length() - 2).trim();
+        }
+        return normalized;
     }
 
     /** Active Minecraft resource version, filtered by the current APK's exact Horizon commit. */
@@ -143,7 +153,7 @@ public class LauncherActivity extends Activity {
             try (InputStream in = new FileInputStream(currentFile)) {
                 byte[] bytes = new byte[128];
                 int n = in.read(bytes);
-                String current = n > 0 ? new String(bytes, 0, n, StandardCharsets.UTF_8).trim() : "";
+                String current = n > 0 ? markerText(new String(bytes, 0, n, StandardCharsets.UTF_8)) : "";
                 if (current.matches("[A-Za-z0-9._-]+")
                         && resourcesMatchInstalledBuild(new File(shared, current))) {
                     if (prefs != null) prefs.edit().putString("minecraftVersion", current).apply();
@@ -182,7 +192,7 @@ public class LauncherActivity extends Activity {
             try (InputStream in = new FileInputStream(current)) {
                 byte[] bytes = new byte[128];
                 int n = in.read(bytes);
-                if (n > 0 && version.equals(new String(bytes, 0, n, StandardCharsets.UTF_8).trim())) {
+                if (n > 0 && version.equals(markerText(new String(bytes, 0, n, StandardCharsets.UTF_8)))) {
                     if (prefs != null) prefs.edit().putString("minecraftVersion", version).apply();
                     return true;
                 }
@@ -191,7 +201,7 @@ public class LauncherActivity extends Activity {
         }
         delete(temp);
         try (FileOutputStream out = new FileOutputStream(temp)) {
-            out.write((version + "\\n").getBytes(StandardCharsets.UTF_8));
+            out.write((version + "\n").getBytes(StandardCharsets.UTF_8));
             out.getFD().sync();
         } catch (IOException e) {
             delete(temp);
@@ -240,13 +250,13 @@ public class LauncherActivity extends Activity {
 
         nav = new LinearLayout(this);
         nav.setOrientation(wide ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
-        nav.setBackgroundColor(c[1]);
+        nav.setBackground(shape(c[1], c[3], 24));
         nav.setGravity(wide ? Gravity.CENTER_HORIZONTAL : Gravity.CENTER);
-        nav.setPadding(dp(6), dp(8), dp(6), dp(8));
+        nav.setPadding(dp(8), dp(8), dp(8), dp(8));
 
         content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
-        content.setPadding(dp(18), dp(18), dp(18), dp(28));
+        content.setPadding(dp(22), dp(24), dp(22), dp(36));
         scroll = new ScrollView(this);
         scroll.setVerticalScrollBarEnabled(false);
         scroll.addView(content);
@@ -309,10 +319,12 @@ public class LauncherActivity extends Activity {
             item.setOrientation(LinearLayout.VERTICAL);
             item.setGravity(Gravity.CENTER_HORIZONTAL);
             item.setPadding(0, dp(4), 0, dp(4));
-            item.setBackground(ripple(null, 14));
-            NavIcon icon = new NavIcon(this, tab[1], target == lit, c[5]);
-            item.addView(icon, new LinearLayout.LayoutParams(dp(56), dp(30)));
-            TextView label = text(names[tab[1]], 11, target == lit ? TEXT : MUTED, target == lit);
+            int navFill = target == lit ? c[5] : 0x00000000;
+            int navStroke = target == lit ? c[5] : 0x00000000;
+            item.setBackground(ripple(target == lit ? shape(navFill, navStroke, 16) : null, 16));
+            NavIcon icon = new NavIcon(this, tab[1], target == lit, target == lit ? 0xFFFFFFFF : c[5]);
+            item.addView(icon, new LinearLayout.LayoutParams(dp(54), dp(30)));
+            TextView label = text(names[tab[1]], 10, target == lit ? 0xFFFFFFFF : MUTED, target == lit);
             label.setGravity(Gravity.CENTER);
             label.setSingleLine(true);
             item.addView(label);
@@ -343,57 +355,77 @@ public class LauncherActivity extends Activity {
         LinearLayout hero = new LinearLayout(this);
         hero.setOrientation(LinearLayout.HORIZONTAL);
         hero.setGravity(Gravity.CENTER_VERTICAL);
-        hero.setPadding(dp(22), dp(24), dp(22), dp(24));
+        hero.setPadding(dp(20), dp(24), dp(20), dp(24));
         hero.setBackground(banner());
-        hero.addView(new LogoView(this, newYear()), new LinearLayout.LayoutParams(dp(72), dp(72)));
+        hero.setElevation(dp(3));
+        hero.addView(new LogoView(this, newYear()), new LinearLayout.LayoutParams(dp(86), dp(86)));
+
         LinearLayout words = new LinearLayout(this);
         words.setOrientation(LinearLayout.VERTICAL);
         words.setPadding(dp(16), 0, 0, 0);
-        words.addView(text("MINECRAFT НА RUST", 11, 0xCCFFFFFF, true));
+        words.addView(text("TNLOM  /  ANDROID", 9, 0xCCFFFFFF, true));
         words.addView(text("Horizon", 34, 0xFFFFFFFF, true));
-        words.addView(text("Нативный клиент " + (minecraftVersion() == null ? "не выбрана" : minecraftVersion()) + " на Vulkan", 13, 0xDDFFFFFF, false));
-        hero.addView(words);
+        words.addView(text("YOUR WORLD. YOUR RULES.", 10, 0xDDEBFFF9, true));
+        TextView nativeTag = text("NATIVE CLIENT", 9, 0xFFFFFFFF, true);
+        nativeTag.setLetterSpacing(0.12f);
+        nativeTag.setPadding(dp(9), dp(5), dp(9), dp(5));
+        nativeTag.setBackground(shape(0x26FFFFFF, 0x55FFFFFF, 20));
+        LinearLayout.LayoutParams tagParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        tagParams.topMargin = dp(9);
+        words.addView(nativeTag, tagParams);
+        hero.addView(words, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
         add(content, hero, LinearLayout.LayoutParams.WRAP_CONTENT, 0);
 
         boolean allowed = hasAccess();
         String version = minecraftVersion();
         boolean ready = allowed && version != null;
+
         LinearLayout who = card();
+        who.setPadding(dp(18), dp(18), dp(18), dp(18));
         LinearLayout line = new LinearLayout(this);
         line.setGravity(Gravity.CENTER_VERTICAL);
         String shownName = nick().isEmpty() ? "Player" : nick();
-        TextView avatar = text(shownName.substring(0, 1).toUpperCase(Locale.ROOT), 20, 0xFFFFFFFF, true);
+        TextView avatar = text(shownName.substring(0, 1).toUpperCase(Locale.ROOT), 21, 0xFFFFFFFF, true);
         avatar.setGravity(Gravity.CENTER);
-        avatar.setBackground(shape(c[5], 0, 26));
-        line.addView(avatar, new LinearLayout.LayoutParams(dp(52), dp(52)));
+        avatar.setBackground(shape(c[5], 0, 20));
+        line.addView(avatar, new LinearLayout.LayoutParams(dp(54), dp(54)));
+
         LinearLayout who2 = new LinearLayout(this);
         who2.setOrientation(LinearLayout.VERTICAL);
-        who2.setPadding(dp(14), 0, 0, 0);
+        who2.setPadding(dp(14), 0, dp(4), 0);
+        who2.addView(text("ТВОЙ ПРОФИЛЬ", 10, MUTED, true));
         who2.addView(text(shownName, 18, TEXT, true));
         String server = prefs.getString("server", "");
-        who2.addView(text("Версия " + (version == null ? "не выбрана" : version) + (server.isEmpty() ? "" : " · сервер " + server), 13, MUTED, false));
-        line.addView(who2);
+        who2.addView(text("Версия " + (version == null ? "не выбрана" : version)
+                + (server.isEmpty() ? "" : "  ·  " + server), 12, MUTED, false));
+        line.addView(who2, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1));
         who.addView(line);
-        status = text(importing ? "Распаковываю..." : !allowed ? "Нужен доступ ко всем файлам"
-                : ready ? "Всё готово к запуску" : "Нет ресурсов Horizon: подготовь их на телефоне или импортируй архив",
-                13, ready && !importing ? OK : WARN, true);
-        status.setPadding(0, dp(12), 0, 0);
-        who.addView(status);
 
-        Button play = primary(content, "▶   ИГРАТЬ", v -> play(), 62);
+        String stateText = importing ? "Распаковываю ресурсы..."
+                : !allowed ? "Нужен доступ к файлам"
+                : ready ? "Всё готово к запуску"
+                : "Подготовь ресурсы Horizon или импортируй архив";
+        status = text(stateText, 12, ready && !importing ? OK : WARN, true);
+        status.setPadding(dp(11), dp(9), dp(11), dp(9));
+        status.setBackground(shape(ready && !importing ? 0x1F55E6C1 : 0x22FBBF24, 0, 12));
+        add(who, status, LinearLayout.LayoutParams.WRAP_CONTENT, 16);
+
+        Button play = primary(content, "▶   ЗАПУСТИТЬ HORIZON", v -> play(), 62);
         enable(play, ready && !importing);
 
-        if (!allowed) button(content, "Дать доступ к файлам", v -> requestAccess());
+        if (!allowed) button(content, "Разрешить доступ к файлам", v -> requestAccess());
         LinearLayout pair = new LinearLayout(this);
         Button buttons = half(pair, "Кнопки на экране",
                 v -> startActivity(new Intent(this, EditorActivity.class)));
         Button resources = half(pair, "Импорт ресурсов", v -> pickZip());
         enable(resources, allowed && !importing);
         add(content, pair, LinearLayout.LayoutParams.WRAP_CONTENT, 4);
-        Button downloadResources = primary(content, "⚙   Подготовить ресурсы на телефоне", v -> downloadResources(), 54);
+
+        Button downloadResources = primary(content, "✦   Подготовить ресурсы на телефоне", v -> downloadResources(), 54);
         enable(downloadResources, allowed && !importing);
     }
-
     private void downloadResources() {
         if (!hasAccess()) {
             requestAccess();
@@ -404,31 +436,162 @@ public class LauncherActivity extends Activity {
                 .putExtra("tnlom_prepare_resources", true));
     }
 
+    private static final class ModPackageInfo {
+        String id, name, version, api, error;
+        boolean nativeMod;
+    }
+
+    /** Reads the root horizon-mod.toml from a .hmod or a folder mod. */
+    private ModPackageInfo inspectModPackage(File packageFile) {
+        ModPackageInfo info = new ModPackageInfo();
+        try {
+            byte[] manifestBytes;
+            boolean hasWasm;
+            String toml;
+            if (packageFile.isDirectory()) {
+                File manifest = new File(packageFile, "horizon-mod.toml");
+                if (!manifest.isFile() || manifest.length() <= 0 || manifest.length() > (1 << 20)) {
+                    info.error = "нет horizon-mod.toml в корне";
+                    return info;
+                }
+                try (InputStream in = new FileInputStream(manifest)) {
+                    manifestBytes = readAll(in, 1 << 20);
+                }
+                hasWasm = new File(packageFile, "mod.wasm").isFile();
+            } else {
+                try (ZipFile zip = new ZipFile(packageFile)) {
+                    ZipEntry entry = zip.getEntry("horizon-mod.toml");
+                    if (entry == null || entry.getSize() > (1 << 20)) {
+                        info.error = "нет horizon-mod.toml в корне архива";
+                        return info;
+                    }
+                    try (InputStream in = zip.getInputStream(entry)) {
+                        manifestBytes = readAll(in, 1 << 20);
+                    }
+                    hasWasm = zip.getEntry("mod.wasm") != null;
+                }
+            }
+            toml = new String(manifestBytes, StandardCharsets.UTF_8);
+            int section = toml.indexOf("\n[");
+            String root = section < 0 ? toml : toml.substring(0, section);
+            info.id = topLevelTomlString(root, "id");
+            info.name = topLevelTomlString(root, "name");
+            info.version = topLevelTomlString(root, "version");
+            info.api = topLevelTomlString(root, "api");
+            info.nativeMod = hasTomlSection(toml, "native");
+            boolean declaresWasm = hasTomlSection(toml, "wasm");
+            if (info.id == null || !info.id.matches("[a-z0-9_]{1,64}")) {
+                info.error = "некорректный id в horizon-mod.toml";
+            } else if (info.name == null || info.name.isEmpty() || info.version == null || info.version.isEmpty()) {
+                info.error = "в манифесте не хватает name/version";
+            } else if (!"0.2".equals(info.api)) {
+                info.error = "Content API " + (info.api == null ? "не указан" : info.api)
+                        + "; эта сборка поддерживает 0.2";
+            } else if (info.nativeMod) {
+                info.error = "это Native Mod: его нужно собрать под точный commit Horizon, обычный импорт не запускает native-код";
+            } else if (hasWasm != declaresWasm) {
+                info.error = "mod.wasm и секция [wasm] в манифесте не совпадают";
+            } else {
+                info.error = null;
+            }
+        } catch (IOException | RuntimeException e) {
+            info.error = "не удалось прочитать .hmod: " + e.getMessage();
+        }
+        return info;
+    }
+
+    private static String topLevelTomlString(String root, String key) {
+        for (String line : root.split("\\r?\\n")) {
+            String value = line.trim();
+            String prefix = key + " =";
+            if (!value.startsWith(prefix)) continue;
+            int first = value.indexOf('"');
+            int last = value.lastIndexOf('"');
+            if (first >= 0 && last > first) return value.substring(first + 1, last);
+        }
+        return null;
+    }
+
+    private static boolean hasTomlSection(String toml, String name) {
+        String expected = "[" + name + "]";
+        for (String line : toml.split("\\r?\\n")) {
+            if (line.trim().equals(expected)) return true;
+        }
+        return false;
+    }
+
+    private boolean modEnabled(String id) {
+        File enabledFile = new File(getFilesDir(), "game/horizon-mods.txt");
+        if (!enabledFile.isFile() || id == null) return false;
+        try (java.io.BufferedReader in = new java.io.BufferedReader(new java.io.InputStreamReader(
+                new FileInputStream(enabledFile), StandardCharsets.UTF_8))) {
+            for (String line; (line = in.readLine()) != null; ) {
+                if (line.trim().equals("mod." + id + ":true")) return true;
+            }
+        } catch (IOException ignored) {
+        }
+        return false;
+    }
+
+    /** Older app builds kept the user-picked filename; Horizon expects <manifest id>.hmod. */
+    private void normalizeImportedModNames() {
+        File[] files = modsDir().listFiles();
+        if (files == null) return;
+        for (File file : files) {
+            if (!file.isFile() || !file.getName().toLowerCase(Locale.ROOT).endsWith(".hmod")) continue;
+            ModPackageInfo info = inspectModPackage(file);
+            if (info.error != null || info.id == null) continue;
+            File canonical = new File(modsDir(), info.id + ".hmod");
+            if (!canonical.equals(file) && !canonical.exists()) file.renameTo(canonical);
+        }
+    }
+
     private void modsPage() {
-        title("Моды", "Свои .hmod и всё установленное. Готовые моды ищи в «Каталоге». Моды .jar (Fabric, Forge) не работают.");
+        title("Моды", "Поддерживаются Horizon content/WASM .hmod с Content API 0.2. Fabric/Forge .jar здесь не запускаются; Native Mods требуют отдельной сборки.");
         button(content, "＋  Добавить мод (.hmod)", v -> pickMod());
+        normalizeImportedModNames();
         File[] files = modsDir().listFiles();
         int shown = 0;
         if (files != null) {
             java.util.Arrays.sort(files);
             for (File mod : files) {
-                // The game keeps its own bookkeeping files next to the packages.
-                if (!mod.isDirectory() && !mod.getName().endsWith(".hmod")) continue;
+                if (!mod.isDirectory() && !mod.getName().toLowerCase(Locale.ROOT).endsWith(".hmod")) continue;
                 shown++;
+                ModPackageInfo info = inspectModPackage(mod);
+                boolean valid = info.error == null && info.id != null;
+                boolean enabled = valid && modEnabled(info.id);
                 LinearLayout row = card();
                 LinearLayout head = new LinearLayout(this);
                 head.setGravity(Gravity.CENTER_VERTICAL);
-                TextView name = text(mod.getName().replaceAll("\\.hmod$", ""), 16, TEXT, true);
+                String displayName = valid ? info.name : mod.getName();
+                TextView name = text(displayName, 16, TEXT, true);
                 head.addView(name, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
                 head.addView(label(mod.isDirectory() ? "папка" : sizeText(mod.length()), MUTED));
                 row.addView(head);
-                Button remove = danger(row, "Удалить", v -> new android.app.AlertDialog.Builder(this)
-                        .setMessage("Удалить " + mod.getName() + "?")
+                if (valid) {
+                    add(row, text(info.id + " · v" + info.version + " · API " + info.api, 12, MUTED, false), -2, 4);
+                    add(row, text(enabled ? "Включён · применится после перезапуска игры"
+                            : "Выключен", 12, enabled ? OK : WARN, true), -2, 4);
+                } else {
+                    add(row, text(info.error == null ? "Пакет не распознан" : info.error, 12, BAD, false), -2, 5);
+                }
+                LinearLayout actions = new LinearLayout(this);
+                if (valid) {
+                    half(actions, enabled ? "Выключить" : "Включить", v -> {
+                        try {
+                            Catalog.setEnabled(new File(getFilesDir(), "game"), info.id, !enabled);
+                            show(MODS);
+                        } catch (IOException e) {
+                            toast("Не удалось изменить список модов: " + e.getMessage());
+                        }
+                    });
+                }
+                half(actions, "Удалить", v -> new android.app.AlertDialog.Builder(this)
+                        .setMessage("Удалить " + displayName + "?")
                         .setPositiveButton("Удалить", (d, w) -> {
                             delete(mod);
                             try {
-                                Catalog.setEnabled(new File(getFilesDir(), "game"),
-                                        mod.getName().replaceAll("\\.hmod$", ""), null);
+                                if (valid) Catalog.setEnabled(new File(getFilesDir(), "game"), info.id, null);
                             } catch (IOException e) {
                                 toast("Не удалось обновить список модов: " + e.getMessage());
                             }
@@ -436,9 +599,10 @@ public class LauncherActivity extends Activity {
                         })
                         .setNegativeButton("Отмена", null)
                         .show());
+                add(row, actions, LinearLayout.LayoutParams.WRAP_CONTENT, 8);
             }
         }
-        if (shown == 0) empty("Пока ни одного мода", "Добавь свой файл или поставь мод из каталога.");
+        if (shown == 0) empty("Пока ни одного мода", "Добавь .hmod с подходящим Content API или поставь совместимый мод из каталога.");
     }
 
     /** What the launcher shows of one resource pack. */
@@ -693,15 +857,18 @@ public class LauncherActivity extends Activity {
     private final ExecutorService network = Executors.newFixedThreadPool(3);
 
     private String loadError;
+    private int modrinthSearchGeneration;
+    private boolean modrinthSearching;
 
     private void catalogPage() {
-        title("Каталог", "Официальный реестр horizon-mods. Каждый файл проверяется по SHA-256.");
+        title("Каталог", "Ресурспаки — Horizon Registry + Modrinth для выбранной версии Minecraft. Моды — только совместимые .hmod; Fabric/Forge .jar здесь не запускаются.");
         EditText search = field("Поиск: название или автор", query, InputType.TYPE_CLASS_TEXT);
         search.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
         search.setSingleLine(true);
         search.setOnEditorActionListener((v, action, event) -> {
             query = search.getText().toString().trim();
             shown = 20;
+            if (kind.isEmpty() || kind.equals("resourcepack")) searchModrinthResourcePacks(query);
             android.view.inputmethod.InputMethodManager keyboard =
                     getSystemService(android.view.inputmethod.InputMethodManager.class);
             keyboard.hideSoftInputFromWindow(search.getWindowToken(), 0);
@@ -749,11 +916,19 @@ public class LauncherActivity extends Activity {
         if (loading) return;
         loading = true;
         loadError = null;
+        final String gameVersion = minecraftVersion();
         network.execute(() -> {
             List<Catalog.Project> found = null;
             String error = null;
             try {
-                found = Catalog.fetch(new File(getCacheDir(), "hmod-index.json"));
+                found = Catalog.fetch(new File(getCacheDir(), "hmod-index.json"), gameVersion);
+                if (gameVersion != null) {
+                    try {
+                        found.addAll(Catalog.fetchModrinthResourcePacks(gameVersion, ""));
+                    } catch (IOException | org.json.JSONException ignored) {
+                        // The reviewed Horizon registry remains usable when Modrinth is offline.
+                    }
+                }
             } catch (IOException | org.json.JSONException e) {
                 error = e.getMessage() == null ? e.toString() : e.getMessage();
             }
@@ -765,6 +940,34 @@ public class LauncherActivity extends Activity {
                 loadError = failed;
                 if (page == CATALOG) show(CATALOG);
                 else if (page == PACKS) show(PACKS);
+            });
+        });
+    }
+
+    /** Updates only the Modrinth resource-pack slice; the Horizon mod index stays cached. */
+    private void searchModrinthResourcePacks(String text) {
+        String gameVersion = minecraftVersion();
+        if (gameVersion == null || catalog == null) return;
+        final int generation = ++modrinthSearchGeneration;
+        modrinthSearching = true;
+        network.execute(() -> {
+            List<Catalog.Project> found = new ArrayList<>();
+            String error = null;
+            try {
+                found = Catalog.fetchModrinthResourcePacks(gameVersion, text);
+            } catch (IOException | org.json.JSONException e) {
+                error = e.getMessage() == null ? e.toString() : e.getMessage();
+            }
+            List<Catalog.Project> results = found;
+            String failed = error;
+            runOnUiThread(() -> {
+                if (generation != modrinthSearchGeneration) return;
+                modrinthSearching = false;
+                if (catalog == null) return;
+                catalog.removeIf(p -> "Modrinth".equals(p.source));
+                catalog.addAll(results);
+                if (failed != null && !failed.isEmpty()) toast("Modrinth недоступен: " + failed);
+                if (page == CATALOG || page == PACKS) show(page);
             });
         });
     }
@@ -849,7 +1052,8 @@ public class LauncherActivity extends Activity {
         }
         String info = (p.authors.isEmpty() ? "" : p.authors + " · ") + "скачиваний " + p.downloads
                 + (p.size > 0 ? " · " + sizeText(p.size) : "")
-                + (p.game == null || p.game.isEmpty() ? "" : " · для " + p.game);
+                + (p.game == null || p.game.isEmpty() ? "" : " · для " + p.game)
+                + (p.source == null || p.source.isEmpty() ? "" : " · " + p.source);
         TextView meta = text(info, 12, MUTED, false);
         meta.setPadding(0, dp(8), 0, 0);
         box.addView(meta);
@@ -904,6 +1108,13 @@ public class LauncherActivity extends Activity {
                         last[0] = now;
                         runOnUiThread(() -> bar.setProgress((int) (done * 1000 / Math.max(p.size, 1))));
                     });
+                    if (p.kind.equals("resourcepack")) {
+                        List<String> enabled = enabledPacks();
+                        String packId = "file/" + p.file;
+                        enabled.remove(packId);
+                        enabled.add(packId);
+                        saveEnabledPacks(enabled);
+                    }
                 } catch (IOException e) {
                     error = e.getMessage();
                 }
@@ -1371,14 +1582,25 @@ public class LauncherActivity extends Activity {
     }
 
     private void title(String value, String subtitle) {
-        add(content, text(value, 28, TEXT, true), LinearLayout.LayoutParams.WRAP_CONTENT, 2);
+        LinearLayout heading = new LinearLayout(this);
+        heading.setOrientation(LinearLayout.VERTICAL);
+        TextView eyebrow = text("TNLOM  /  WORKSPACE", 9, c[5], true);
+        eyebrow.setLetterSpacing(0.18f);
+        heading.addView(eyebrow);
+        TextView headingText = text(value, 30, TEXT, true);
+        headingText.setLetterSpacing(-0.035f);
+        LinearLayout.LayoutParams headingTitleParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        headingTitleParams.topMargin = dp(3);
+        heading.addView(headingText, headingTitleParams);
+        add(content, heading, LinearLayout.LayoutParams.WRAP_CONTENT, 2);
         if (!subtitle.isEmpty()) {
             TextView sub = text(subtitle, 13, MUTED, false);
-            sub.setLineSpacing(0, 1.15f);
-            add(content, sub, LinearLayout.LayoutParams.WRAP_CONTENT, 4);
+            sub.setLineSpacing(0, 1.16f);
+            add(content, sub, LinearLayout.LayoutParams.WRAP_CONTENT, 7);
         }
         View space = new View(this);
-        content.addView(space, new LinearLayout.LayoutParams(1, dp(10)));
+        content.addView(space, new LinearLayout.LayoutParams(1, dp(12)));
     }
 
     private void title(String value) {
@@ -1387,8 +1609,8 @@ public class LauncherActivity extends Activity {
 
     /** A small muted heading above a group. */
     private void section(String value) {
-        TextView view = text(value.toUpperCase(Locale.ROOT), 11, MUTED, true);
-        view.setLetterSpacing(0.1f);
+        TextView view = text(value.toUpperCase(Locale.ROOT), 11, c[6], true);
+        view.setLetterSpacing(0.12f);
         add(content, view, LinearLayout.LayoutParams.WRAP_CONTENT, 22);
     }
 
@@ -1418,13 +1640,14 @@ public class LauncherActivity extends Activity {
     }
 
     private Drawable ripple(Drawable fill, int radius) {
-        return new RippleDrawable(ColorStateList.valueOf(0x33FFFFFF), fill, shape(0xFFFFFFFF, 0, radius));
+        return new RippleDrawable(ColorStateList.valueOf((c[5] & 0x00FFFFFF) | 0x33000000),
+                fill, shape(0xFFFFFFFF, 0, radius));
     }
 
     private GradientDrawable gradient(int radius) {
-        GradientDrawable fill = new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
+        GradientDrawable fill = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
                 new int[] {c[5], c[6]});
-        fill.setCornerRadius(dp(radius));
+        fill.setCornerRadius(dp(Math.min(radius, 16)));
         return fill;
     }
 
@@ -1461,7 +1684,7 @@ public class LauncherActivity extends Activity {
     private Button half(LinearLayout row, String value, View.OnClickListener action) {
         Button b = flat(value, action);
         b.setTextColor(TEXT);
-        b.setBackground(ripple(shape(c[2], c[4], 14), 14));
+        b.setBackground(ripple(shape(c[2], c[4], 13), 13));
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, dp(50), 1);
         params.setMargins(dp(3), dp(8), dp(3), 0);
         row.addView(b, params);
@@ -1478,7 +1701,7 @@ public class LauncherActivity extends Activity {
         b.setMinimumHeight(0);
         b.setPadding(0, 0, 0, 0);
         b.setBackground(ripple(shape(c[0], c[4], 10), 10));
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(dp(40), dp(34));
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(dp(42), dp(36));
         params.leftMargin = dp(6);
         b.setLayoutParams(params);
         return b;
@@ -1534,7 +1757,7 @@ public class LauncherActivity extends Activity {
     private Drawable banner() {
         GradientDrawable base = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
                 new int[] {c[7], c[8]});
-        base.setCornerRadius(dp(20));
+        base.setCornerRadius(dp(18));
         if (!newYear()) return base;
         return new LayerDrawable(new Drawable[] {base,
                 new SnowDrawable(getResources().getDisplayMetrics().density)});
@@ -1542,9 +1765,9 @@ public class LauncherActivity extends Activity {
 
     /** The saved theme; until one is chosen, New Year in December and January, else the plain one. */
     private int themeIndex() {
-        if (prefs.contains("theme2")) return Math.min(prefs.getInt("theme2", 0), COLORS.length - 1);
-        int month = Calendar.getInstance().get(Calendar.MONTH);
-        return month == Calendar.DECEMBER || month == Calendar.JANUARY ? 1 : 0;
+        // Aurora is the stable first-run default; winter remains an explicit choice.
+        if (prefs.contains("theme2")) return Math.min(Math.max(0, prefs.getInt("theme2", 0)), COLORS.length - 1);
+        return 0;
     }
 
     private boolean newYear() {
@@ -1619,44 +1842,24 @@ public class LauncherActivity extends Activity {
         }
     }
 
-    /** The app's logo: a cube standing on the horizon; with a Santa hat in the New Year theme. */
+    /** Draws the same vector mark used by Android's adaptive launcher icon. */
     private static final class LogoView extends View {
-        private final boolean hat;
-        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Path path = new Path();
+        private final Drawable mark;
 
-        LogoView(Context context, boolean hat) {
+        LogoView(Context context, boolean winter) {
             super(context);
-            this.hat = hat;
-        }
-
-        private void poly(Canvas canvas, int color, float... xy) {
-            path.reset();
-            path.moveTo(xy[0], xy[1]);
-            for (int i = 2; i < xy.length; i += 2) path.lineTo(xy[i], xy[i + 1]);
-            path.close();
-            paint.setColor(color);
-            canvas.drawPath(path, paint);
+            mark = context.getDrawable(R.drawable.ic_launcher_foreground);
         }
 
         @Override
         protected void onDraw(Canvas canvas) {
-            float scale = Math.min(getWidth(), getHeight()) / 108f;
-            canvas.save();
-            canvas.scale(scale, scale);
-            paint.setStyle(Paint.Style.FILL);
-            poly(canvas, hat ? 0xFF3DBE85 : 0xFF86A5FF, 54, 26, 74.78f, 38, 54, 50, 33.22f, 38);
-            poly(canvas, hat ? 0xFF22915F : 0xFF5476E8, 54, 50, 74.78f, 38, 74.78f, 62, 54, 74);
-            poly(canvas, hat ? 0xFF176B46 : 0xFF3A55B8, 54, 50, 33.22f, 38, 33.22f, 62, 54, 74);
-            paint.setColor(hat ? 0xFFF5C451 : 0xFFFFB86B);
-            canvas.drawRoundRect(30, 79, 78, 83, 2, 2, paint);
-            if (hat) {
-                poly(canvas, 0xFFE5484D, 40, 33, 54, 10, 68, 33);
-                paint.setColor(0xFFFFFFFF);
-                canvas.drawRoundRect(37, 30, 71, 36, 3, 3, paint);
-                canvas.drawCircle(54, 9, 4.5f, paint);
-            }
-            canvas.restore();
+            super.onDraw(canvas);
+            if (mark == null) return;
+            int size = Math.min(getWidth(), getHeight());
+            int left = (getWidth() - size) / 2;
+            int top = (getHeight() - size) / 2;
+            mark.setBounds(left, top, left + size, top + size);
+            mark.draw(canvas);
         }
     }
 
@@ -1691,8 +1894,9 @@ public class LauncherActivity extends Activity {
     private LinearLayout card() {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setPadding(dp(16), dp(16), dp(16), dp(16));
-        card.setBackground(shape(c[2], c[3], 18));
+        card.setPadding(dp(18), dp(18), dp(18), dp(18));
+        card.setBackground(shape(c[2], c[3], 16));
+        card.setElevation(dp(1));
         add(content, card, LinearLayout.LayoutParams.WRAP_CONTENT, 12);
         return card;
     }
@@ -1700,7 +1904,7 @@ public class LauncherActivity extends Activity {
     private Button button(LinearLayout parent, String text, View.OnClickListener action) {
         Button b = flat(text, action);
         b.setTextColor(TEXT);
-        b.setBackground(ripple(shape(c[2], c[4], 14), 14));
+        b.setBackground(ripple(shape(c[2], c[4], 12), 12));
         add(parent, b, dp(52), 10);
         return b;
     }
@@ -1815,6 +2019,31 @@ public class LauncherActivity extends Activity {
             }
         }
 
+        ModPackageInfo importedMod = null;
+        if (dir.equals(modsDir())) {
+            importedMod = inspectModPackage(part);
+            if (importedMod.error != null) {
+                part.delete();
+                toast("Мод не совместим: " + importedMod.error);
+                return;
+            }
+            // Horizon resolves the package by manifest id and expects <id>.hmod.
+            String canonicalName = importedMod.id + ".hmod";
+            File canonicalPart = new File(dir, canonicalName + ".part");
+            if (!canonicalPart.equals(part)) {
+                if (canonicalPart.exists()) delete(canonicalPart);
+                if (!part.renameTo(canonicalPart)) {
+                    part.delete();
+                    toast("Не удалось переименовать пакет в " + canonicalName);
+                    return;
+                }
+                part = canonicalPart;
+            }
+            name = canonicalName;
+            target = new File(dir, name);
+            backup = new File(dir, name + ".previous");
+        }
+
         if (backup.exists()) {
             if (target.exists()) delete(backup);
             else if (!backup.renameTo(target)) {
@@ -1834,15 +2063,36 @@ public class LauncherActivity extends Activity {
             toast("Не удалось сохранить " + name);
             return;
         }
+        if (importedMod != null) {
+            try {
+                Catalog.setEnabled(new File(getFilesDir(), "game"), importedMod.id, true);
+            } catch (IOException e) {
+                delete(target);
+                if (backup.exists()) backup.renameTo(target);
+                toast("Файл сохранён, но не удалось включить мод: " + e.getMessage());
+                return;
+            }
+        }
+        boolean importedResourcePack = dir.equals(packsDir());
+        if (importedResourcePack) {
+            List<String> enabled = enabledPacks();
+            String packId = "file/" + name;
+            enabled.remove(packId);
+            enabled.add(packId);
+            saveEnabledPacks(enabled);
+        }
         delete(backup);
         show(after);
-        toast(name + " добавлен. " + done);
+        toast(importedMod != null
+                ? importedMod.name + " добавлен как " + name + " и включён. Перезапусти игру."
+                : importedResourcePack ? name + " добавлен и включён. Изменения применятся при следующем запуске."
+                : name + " добавлен. " + done);
     }
 
     @Override
     protected void onActivityResult(int request, int result, Intent data) {
         if (request == PICK_MOD && result == RESULT_OK && data != null && data.getData() != null) {
-            addPackage(data.getData(), modsDir(), ".hmod", MODS, "Включи его в игре: Options → Mods.");
+            addPackage(data.getData(), modsDir(), ".hmod", MODS, "Мод будет включён автоматически.");
             return;
         }
         if (request == PICK_PACK && result == RESULT_OK && data != null && data.getData() != null) {
@@ -2001,7 +2251,7 @@ public class LauncherActivity extends Activity {
             try (InputStream in = new FileInputStream(embeddedCommit)) {
                 byte[] bytes = new byte[128];
                 int n = in.read(bytes);
-                String actual = n > 0 ? new String(bytes, 0, n, StandardCharsets.UTF_8).trim() : "";
+                String actual = n > 0 ? markerText(new String(bytes, 0, n, StandardCharsets.UTF_8)) : "";
                 if (!actual.equalsIgnoreCase(commit)) {
                     throw new IOException("ZIP создан для другого commit Horizon (" + actual + ")");
                 }
@@ -2026,8 +2276,8 @@ public class LauncherActivity extends Activity {
                 try (InputStream in = new FileInputStream(markerTemp)) {
                     byte[] bytes = new byte[128];
                     int n = in.read(bytes);
-                    markerTempMatches = n > 0 && new String(bytes, 0, n, StandardCharsets.UTF_8)
-                            .trim().equalsIgnoreCase(commit);
+                    markerTempMatches = n > 0 && markerText(new String(bytes, 0, n, StandardCharsets.UTF_8))
+                            .equalsIgnoreCase(commit);
                 }
             }
             if (backup.exists()) {
@@ -2060,7 +2310,7 @@ public class LauncherActivity extends Activity {
             delete(markerTemp);
             delete(currentTemp);
             try (FileOutputStream markerOut = new FileOutputStream(markerTemp)) {
-                markerOut.write((commit + "\\n").getBytes(StandardCharsets.UTF_8));
+                markerOut.write((commit + "\n").getBytes(StandardCharsets.UTF_8));
             }
             boolean hadTarget = target.exists();
             boolean hadMarker = marker.exists();
@@ -2086,7 +2336,7 @@ public class LauncherActivity extends Activity {
                 throw new IOException("не удалось сохранить commit-метку ресурсов");
             }
             try (FileOutputStream selected = new FileOutputStream(currentTemp)) {
-                selected.write((version + "\\n").getBytes(StandardCharsets.UTF_8));
+                selected.write((version + "\n").getBytes(StandardCharsets.UTF_8));
             }
             if (!currentTemp.renameTo(current)) {
                 delete(target);

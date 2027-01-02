@@ -1263,7 +1263,8 @@ index e230325f5b..f253583f45 100644
 +        id: WindowId,
 +        event: WindowEvent,
 +    ) {
-+        self.handle_window_event(event_loop, id, event, input_trace::InputOrigin::User);
++        // Use the outer event path too: it dispatches keyboard hooks to mods.
++        self.window_event(event_loop, id, event);
 +    }
 +
      pub(super) fn handle_window_event_as(
@@ -1485,3 +1486,26 @@ index f6d7579eac..5972aedc4e 100644
      return Err("GuestStackUnavailable: stack inspection is unsupported on this platform");
      #[cfg(any(target_os = "linux", target_vendor = "apple", windows))]
      Ok(())
+
+diff --git a/crates/horizon-mod-wasm/src/lib.rs b/crates/horizon-mod-wasm/src/lib.rs
+--- a/crates/horizon-mod-wasm/src/lib.rs
++++ b/crates/horizon-mod-wasm/src/lib.rs
+@@ -591,8 +591,11 @@
+-            let std = std::env::current_exe()
+-                .ok()
+-                .and_then(|exe| std::fs::read(exe.with_file_name("horizon-wasm-std.wasm")).ok());
++            let std = std::env::var_os("HORIZON_WASM_STD")
++                .map(std::path::PathBuf::from)
++                .and_then(|path| std::fs::read(path).ok())
++                .or_else(|| std::env::current_exe().ok()
++                    .and_then(|exe| std::fs::read(exe.with_file_name("horizon-wasm-std.wasm")).ok()))
++                // Android's NativeActivity executable is Android's linker, not our APK.
++                // Embed the generated member as a reliable final fallback.
++                .or_else(|| Some(include_bytes!("horizon-wasm-std.wasm").to_vec()));
+diff --git a/crates/horizon-android/src/lib.rs b/crates/horizon-android/src/lib.rs
+--- a/crates/horizon-android/src/lib.rs
++++ b/crates/horizon-android/src/lib.rs
+@@ -36,6 +36,7 @@
+         std::env::set_var("HORIZON_HOME", &files);
++        std::env::set_var("HORIZON_WASM_STD", files.join("game/horizon-wasm-std.wasm"));
+         std::env::set_var("HOME", &files);

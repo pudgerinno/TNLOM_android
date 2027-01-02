@@ -2,6 +2,8 @@ package dev.tnlom.horizon;
 
 import android.app.Activity;
 import android.content.Context;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
 import android.view.Gravity;
@@ -11,6 +13,13 @@ import android.view.ViewConfiguration;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.FrameLayout;
 import android.widget.TextView;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.text.InputType;
+import android.view.KeyEvent;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputConnection;
+import android.view.inputmethod.InputConnectionWrapper;
 
 import java.io.File;
 import java.io.FileOutputStream;
@@ -93,6 +102,8 @@ final class KeyboardButton {
     }
 
     private static android.widget.PopupWindow popup;
+    private static EditText textInput;
+    private static ClipboardManager clipboard;
 
     /**
      * Puts the button over the game, unless it is turned off. A native activity draws straight
@@ -120,9 +131,45 @@ final class KeyboardButton {
         button.setBackground(shape);
         button.setAlpha(0.85f);
 
-        popup = new android.widget.PopupWindow(button, size, size, false);
+        /*
+         * NativeActivity has no editable Android view, so IMEs fall back to physical
+         * keycodes: ':' can become ';' and non-Latin text is lost. Give the IME a real
+         * EditText and forward committed Unicode through the clipboard paste shortcut.
+         */
+        LinearLayout host = new LinearLayout(activity);
+        host.setOrientation(LinearLayout.VERTICAL);
+        host.addView(button, new LinearLayout.LayoutParams(size, size));
+        textInput = new EditText(activity) {
+            @Override
+            public InputConnection onCreateInputConnection(EditorInfo outAttrs) {
+                InputConnection target = super.onCreateInputConnection(outAttrs);
+                if (target == null) return null;
+                return new InputConnectionWrapper(target, true) {
+                    @Override
+                    public boolean commitText(CharSequence value, int newCursorPosition) {
+                        if (value != null && value.length() > 0) pasteText(activity, value.toString());
+                        return true;
+                    }
+                };
+            }
+        };
+        textInput.setSingleLine(true);
+        textInput.setTextColor(Color.TRANSPARENT);
+        textInput.setBackgroundColor(Color.TRANSPARENT);
+        textInput.setAlpha(0.01f);
+        textInput.setTextSize(1);
+        textInput.setPadding(0, 0, 0, 0);
+        textInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+                | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        textInput.setImeOptions(EditorInfo.IME_FLAG_NO_EXTRACT_UI | EditorInfo.IME_ACTION_NONE);
+        host.addView(textInput, new LinearLayout.LayoutParams(1, 1));
+        clipboard = (ClipboardManager) activity.getSystemService(Context.CLIPBOARD_SERVICE);
+
+        popup = new android.widget.PopupWindow(host, size, size + 1, true);
         popup.setClippingEnabled(false);
         popup.setTouchable(true);
+        popup.setFocusable(true);
+        popup.setInputMethodMode(android.widget.PopupWindow.INPUT_METHOD_NEEDED);
         float[] place = {saved[1], saved[2]};
         int[] at = {Math.round(place[0] * root.getWidth() - size / 2f),
                 Math.round(place[1] * root.getHeight() - size / 2f)};
@@ -146,7 +193,7 @@ final class KeyboardButton {
                     button.postDelayed(() -> {
                         if (!moved[0] && button.isPressed()) {
                             hidden[0] = true;
-                            input.hideSoftInputFromWindow(root.getWindowToken(), 0);
+                            input.hideSoftInputFromWindow(textInput.getWindowToken(), 0);
                         }
                     }, longPress);
                     return true;
@@ -166,8 +213,8 @@ final class KeyboardButton {
                     if (moved[0]) {
                         write(activity, new float[] {1, place[0], place[1]});
                     } else if (!hidden[0]) {
-                        root.requestFocus();
-                        input.showSoftInput(root, InputMethodManager.SHOW_FORCED);
+                        textInput.requestFocus();
+                        input.showSoftInput(textInput, InputMethodManager.SHOW_IMPLICIT);
                     }
                     return true;
                 case MotionEvent.ACTION_CANCEL:
@@ -179,10 +226,28 @@ final class KeyboardButton {
         });
     }
 
+    /** Paste IME-committed Unicode into the native game's currently focused text field. */
+    private static void pasteText(Activity activity, String value) {
+        if (value == null || value.isEmpty() || clipboard == null) return;
+        clipboard.setPrimaryClip(ClipData.newPlainText("Horizon keyboard", value));
+        long now = android.os.SystemClock.uptimeMillis();
+        int ctrl = KeyEvent.META_CTRL_ON | KeyEvent.META_CTRL_LEFT_ON;
+        activity.dispatchKeyEvent(new KeyEvent(now, now, KeyEvent.ACTION_DOWN,
+                KeyEvent.KEYCODE_CTRL_LEFT, 0, ctrl));
+        activity.dispatchKeyEvent(new KeyEvent(now, now, KeyEvent.ACTION_DOWN,
+                KeyEvent.KEYCODE_V, 0, ctrl));
+        activity.dispatchKeyEvent(new KeyEvent(now, now, KeyEvent.ACTION_UP,
+                KeyEvent.KEYCODE_V, 0, ctrl));
+        activity.dispatchKeyEvent(new KeyEvent(now, now, KeyEvent.ACTION_UP,
+                KeyEvent.KEYCODE_CTRL_LEFT, 0, 0));
+    }
+
     static void detach() {
         if (popup != null) {
             popup.dismiss();
             popup = null;
         }
+        textInput = null;
+        clipboard = null;
     }
 }

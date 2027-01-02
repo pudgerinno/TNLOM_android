@@ -46,6 +46,166 @@ def sha1(path):
     return h.hexdigest()
 
 
+def normalize_marker_text(value):
+    """Read both proper marker files and the legacy literal-backslash-n form."""
+    normalized = str(value).strip()
+    if normalized.endswith("\\n"):
+        normalized = normalized[:-2].strip()
+    return normalized
+
+
+def marker_contents(value):
+    """Serialize a marker with a real trailing newline."""
+    return str(value) + "\n"
+
+
+def _atomic_marker_write(path, value):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(path.name + ".repair")
+    temporary.write_text(marker_contents(value), encoding="utf-8")
+    os.replace(temporary, path)
+
+
+def re_full_commit(value):
+    return isinstance(value, str) and len(value) == 40 and all(
+        c in "0123456789abcdefABCDEF" for c in value
+    )
+
+
+def copy_tree_with_progress(source, destination):
+    """Copy prepared Horizon resources while reporting byte/file progress to the Android UI."""
+    source = Path(source)
+    destination = Path(destination)
+    files = []
+    directories = []
+    for root, dirnames, filenames in os.walk(source):
+        root_path = Path(root)
+        directories.extend(root_path / name for name in dirnames)
+        for name in filenames:
+            if name == ".horizon-prepare.lock":
+                continue
+            path = root_path / name
+            if path.is_file():
+                files.append(path)
+
+    total_files = len(files)
+    total_bytes = sum(path.stat().st_size for path in files)
+    destination.mkdir(parents=True, exist_ok=False)
+    for directory in sorted(directories, key=lambda item: len(item.parts)):
+        (destination / directory.relative_to(source)).mkdir(parents=True, exist_ok=True)
+
+    def report(files_done, bytes_done, force=False):
+        nonlocal last_report
+        now = time.monotonic()
+        if force or now - last_report >= 0.35:
+            print(
+                f"TNLOM_COPY_PROGRESS|{files_done}|{total_files}|{bytes_done}|{total_bytes}",
+                flush=True,
+            )
+            last_report = now
+
+    copied_files = 0
+    copied_bytes = 0
+    last_report = 0.0
+    report(0, 0, force=True)
+    for source_file in files:
+        relative = source_file.relative_to(source)
+        target_file = destination / relative
+        target_file.parent.mkdir(parents=True, exist_ok=True)
+        with source_file.open("rb") as src, target_file.open("wb") as dst:
+            while True:
+                block = src.read(1 << 20)
+                if not block:
+                    break
+                dst.write(block)
+                copied_bytes += len(block)
+                report(copied_files, copied_bytes)
+        copied_files += 1
+        report(copied_files, copied_bytes)
+    report(total_files, total_bytes, force=True)
+
+
+def find_prepared_install(shared, expected_commit, expected_schema, expected_version=None):
+    """Find a complete resource tree already installed at /sdcard/Horizon/<version>.
+
+    The main launcher uses this same manifest + schema + commit-marker contract.
+    Legacy markers ending in the literal characters backslash+n are accepted and
+    repaired in place, so an already prepared game is not exported or copied again.
+    """
+    shared = Path(shared)
+    if not re_full_commit(expected_commit) or type(expected_schema) is not int or expected_schema <= 0:
+        return None
+
+    candidates = []
+    current_file = shared / "current-version.txt"
+    if current_file.is_file() and current_file.stat().st_size <= 128:
+        try:
+            current_version = normalize_marker_text(current_file.read_text(encoding="utf-8"))
+            if current_version and current_version not in candidates:
+                candidates.append(current_version)
+        except (OSError, UnicodeError):
+            pass
+
+    if expected_version and expected_version not in candidates:
+        candidates.insert(0, expected_version)
+
+    try:
+        directories = sorted(
+            (entry for entry in shared.iterdir() if entry.is_dir()),
+            key=lambda entry: entry.name,
+        )
+    except OSError:
+        directories = []
+    for directory in directories:
+        if directory.name not in candidates:
+            candidates.append(directory.name)
+
+    for version in candidates:
+        if not version or not all(c.isascii() and (c.isalnum() or c in "._-") for c in version):
+            continue
+        if expected_version and version != expected_version:
+            continue
+        folder = shared / version
+        metadata = folder / "horizon-resources.json"
+        marker = shared / ".tnlom-commits" / f"{version}.txt"
+        if not folder.is_dir() or not metadata.is_file() or metadata.stat().st_size <= 0:
+            continue
+        if metadata.stat().st_size > (1 << 20) or not marker.is_file() or marker.stat().st_size > 128:
+            continue
+        try:
+            info = json.loads(metadata.read_text(encoding="utf-8"))
+            recorded_schema = info.get("schema")
+            recorded_version = info.get("minecraft")
+            recorded_commit = normalize_marker_text(marker.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, ValueError, AttributeError):
+            continue
+        if (type(recorded_schema) is not int or recorded_schema != expected_schema
+                or recorded_version != version
+                or recorded_commit.lower() != expected_commit.lower()):
+            continue
+
+        # Repair old current-version and commit markers as valid newline-terminated files.
+        _atomic_marker_write(marker, expected_commit.lower())
+        _atomic_marker_write(current_file, version)
+        return version
+    return None
+
+
+def pinned_version_manifest_url(version, manifest_sha1):
+    """Build the immutable Mojang URL recorded in Horizon's research-lock.json."""
+    if not isinstance(version, str) or not version or any(
+            not (c.isascii() and (c.isalnum() or c in "._-")) for c in version):
+        raise RuntimeError(f"Некорректный идентификатор Minecraft в lock-файле: {version!r}")
+    if not isinstance(manifest_sha1, str) or len(manifest_sha1) != 40 or any(
+            c not in "0123456789abcdefABCDEF" for c in manifest_sha1):
+        raise RuntimeError("В research-lock.json отсутствует корректный minecraft.manifest_sha1.")
+    return (
+        f"https://piston-meta.mojang.com/v1/packages/"
+        f"{manifest_sha1.lower()}/{version}.json"
+    )
+
+
 def fetch(url, path, digest, expected_size=None, max_bytes=3 << 30):
     """Download, stream-hash and atomically install one file using a unique temp file.
 
@@ -150,12 +310,10 @@ def find_minecraft(version, client_sha1, candidates):
     return None
 
 
-def download_official_game(entry, mc_dir):
+def download_official_game(entry, mc_dir, version_json):
     """Download the pinned Minecraft client and its assets directly from Mojang."""
     version = entry["id"]
-    version_json = WORK / f"{version}.json"
-    fetch(entry["url"], version_json, entry["sha1"], entry.get("size"))
-    meta = json.loads(version_json.read_text(encoding="utf-8"))
+    meta = json.loads(Path(version_json).read_text(encoding="utf-8"))
 
     client = meta.get("downloads", {}).get("client")
     if not client:
@@ -307,10 +465,21 @@ def download_horizon_source(commit_ref):
     return full_commit
 
 
-def prepare_candidate(version_entry, mc_dirs, libraries, env):
+def validate_resource_schema(version_id, metadata_path, expected_schema, actual_commit):
+    resource_meta = json.loads(Path(metadata_path).read_text(encoding="utf-8"))
+    schema = resource_meta.get("schema")
+    if type(schema) is not int or schema != expected_schema:
+        raise RuntimeError(
+            f"У ресурсов Minecraft {version_id} schema={schema!r}, "
+            f"ожидалась schema={expected_schema} для Horizon {actual_commit}"
+        )
+    return schema
+
+
+def prepare_candidate(version_entry, mc_dirs, libraries, env, version_json,
+                      expected_schema, actual_commit):
     version_id = version_entry["id"]
-    version_json = WORK / f"{version_id}.json"
-    fetch(version_entry["url"], version_json, version_entry["sha1"])
+    version_json = Path(version_json)
     meta = json.loads(version_json.read_text(encoding="utf-8"))
     client_meta = meta.get("downloads", {}).get("client")
     server_meta = meta.get("downloads", {}).get("server")
@@ -352,13 +521,9 @@ def prepare_candidate(version_entry, mc_dirs, libraries, env):
     metadata_path = out / "horizon-resources.json"
     if not metadata_path.is_file():
         raise RuntimeError(f"Horizon не создал horizon-resources.json для Minecraft {version_id}")
-    resource_meta = json.loads(metadata_path.read_text(encoding="utf-8"))
-    schema = resource_meta.get("schema")
-    if not isinstance(schema, int) or schema != expected_schema:
-        raise RuntimeError(
-            f"У ресурсов Minecraft {version_id} schema={schema!r}, "
-            f"ожидалась schema={expected_schema} для Horizon {actual_commit}"
-        )
+    schema = validate_resource_schema(
+        version_id, metadata_path, expected_schema, actual_commit
+    )
     return version_id, out, schema
 
 
@@ -374,13 +539,26 @@ def main():
     args = parser.parse_args()
 
     WORK.mkdir(parents=True, exist_ok=True)
+    commit_ref = resolve_horizon_ref(args.horizon_ref)
+
+    # The Android APK passes its pinned schema so this check can happen before
+    # downloading Horizon source, Mojang metadata, assets or libraries.
+    bundled_schema = os.environ.get("TNLOM_HORIZON_RESOURCE_SCHEMA", "").strip()
+    if in_app and bundled_schema.isdigit():
+        already = find_prepared_install(SHARED, commit_ref, int(bundled_schema))
+        if already:
+            print(f"Уже собранная версия найдена: {SHARED / already}")
+            print(f"Commit Horizon и schema={bundled_schema} совпадают с текущим APK.")
+            print("Повторная загрузка и подготовка не нужны; маркеры версии восстановлены.")
+            print("Готово. Открой Horizon и нажми «Играть».")
+            return
+
     with urllib.request.urlopen(MOJANG_MANIFEST, timeout=60) as response:
         manifest = json.load(response)
     releases = [item for item in manifest.get("versions", []) if item.get("type") == "release"]
     if not releases:
         sys.exit("Официальный Mojang manifest не содержит release-версий.")
 
-    commit_ref = resolve_horizon_ref(args.horizon_ref)
     # Android denies direct execve() of some app-private Termux binaries on certain
     # devices. The source archive is pinned to the exact Git commit, so no Git process
     # is needed to fetch or verify the source tree.
@@ -406,9 +584,24 @@ def main():
 
     lock_data = json.loads((SRC / "research-lock.json").read_text(encoding="utf-8"))
     locked_version = lock_data.get("minecraft", {}).get("version")
+    already = find_prepared_install(SHARED, actual_commit, expected_schema, locked_version)
+    if already:
+        print(f"Уже собранная версия найдена: {SHARED / already}")
+        print(f"Commit Horizon и schema={expected_schema} совпадают.")
+        print("Повторная загрузка, подготовка и копирование пропущены; маркеры версии восстановлены.")
+        print("Готово. Открой Horizon и нажми «Играть».")
+        return
+
     entry = next((item for item in releases if item.get("id") == locked_version), None)
     if not entry:
         raise RuntimeError(f"Minecraft {locked_version!r}, закреплённый в Horizon, отсутствует в официальном Mojang manifest")
+
+    manifest_sha1 = lock_data.get("minecraft", {}).get("manifest_sha1")
+    version_json_url = pinned_version_manifest_url(locked_version, manifest_sha1)
+    version_json = WORK / f"{locked_version}.json"
+    print(f"Загружаю закреплённый Mojang version JSON: {version_json_url}")
+    fetch(version_json_url, version_json, manifest_sha1)
+    print(f"SHA-1 version JSON подтверждён по research-lock.json: {manifest_sha1.lower()}")
 
     mc_dirs = minecraft_dirs(args.minecraft_dir)
     print(f"Для Horizon {actual_commit} закреплена Minecraft {locked_version}; проверяю только эту версию.")
@@ -451,21 +644,23 @@ def main():
             PREPARE_BIN = SRC / "target/release/horizon-prepare"
         libraries = WORK / "libraries"
         selected = None
-        version_json = WORK / f"{locked_version}.json"
-        fetch(entry["url"], version_json, entry["sha1"], entry.get("size"))
         client_sha1 = json.loads(version_json.read_text(encoding="utf-8")) \
             .get("downloads", {}).get("client", {}).get("sha1", "")
         local = find_minecraft(locked_version, client_sha1, mc_dirs) if client_sha1 else None
         if local:
             print(f"Использую локальные файлы Minecraft: {local}")
             try:
-                selected = prepare_candidate(entry, [local], libraries, env)
+                selected = prepare_candidate(
+                    entry, [local], libraries, env, version_json, expected_schema, actual_commit
+                )
             except (subprocess.CalledProcessError, RuntimeError, OSError, ValueError, KeyError) as error:
                 print(f"Локальные данные Minecraft неполные; загружаю официальные файлы Mojang: {error}")
         if not selected:
             official = WORK / "minecraft"
-            download_official_game(entry, official)
-            selected = prepare_candidate(entry, [official], libraries, env)
+            download_official_game(entry, official, version_json)
+            selected = prepare_candidate(
+                entry, [official], libraries, env, version_json, expected_schema, actual_commit
+            )
 
         version_id, out, schema = selected
         print(f"Выбрана совместимая версия Minecraft {version_id}; resource schema={schema}.")
@@ -484,7 +679,7 @@ def main():
         # and its commit marker describe this exact Horizon commit.
         marker_is_current = False
         if marker.is_file() and marker.stat().st_size <= 128:
-            marker_is_current = marker.read_text(encoding="utf-8").strip() == actual_commit
+            marker_is_current = normalize_marker_text(marker.read_text(encoding="utf-8")) == actual_commit
         if backup.exists():
             if target.exists() and marker_is_current:
                 shutil.rmtree(backup, ignore_errors=True)
@@ -508,13 +703,12 @@ def main():
             else:
                 marker_backup.replace(marker)
         shutil.rmtree(staging, ignore_errors=True)
-        shutil.copytree(out, staging, copy_function=shutil.copyfile,
-                        ignore=shutil.ignore_patterns(".horizon-prepare.lock"))
+        copy_tree_with_progress(out, staging)
         if not (staging / "horizon-resources.json").is_file():
             raise RuntimeError("В подготовленных ресурсах отсутствует horizon-resources.json")
         current = SHARED / "current-version.txt"
         current_tmp = SHARED / "current-version.txt.part"
-        marker_tmp.write_text(actual_commit + "\\n", encoding="utf-8")
+        marker_tmp.write_text(marker_contents(actual_commit), encoding="utf-8")
         old_moved = False
         old_marker_moved = False
         try:
@@ -526,7 +720,7 @@ def main():
                 old_marker_moved = True
             staging.rename(target)
             marker_tmp.replace(marker)
-            current_tmp.write_text(version_id + "\\n", encoding="utf-8")
+            current_tmp.write_text(marker_contents(version_id), encoding="utf-8")
             current_tmp.replace(current)
         except Exception:
             if target.exists():
@@ -549,7 +743,7 @@ def main():
                     if file.is_file() and file.name != ".horizon-prepare.lock":
                         z.write(file, (Path(version_id) / file.relative_to(target)).as_posix())
                 z.writestr((Path(version_id) / "tnlom-horizon-commit.txt").as_posix(),
-                           actual_commit + "\\n")
+                           marker_contents(actual_commit))
             print(f"Архив готов: {archive} ({archive.stat().st_size} байт)")
         print("Готово. Открой Horizon и нажми «Играть».")
     finally:
