@@ -315,6 +315,10 @@ jobs:
           mkdir -p ../android/app/src/main/assets
           target/release/cargo-horizon-mod wasm-std ../android/app/src/main/assets/horizon-wasm-std.wasm
           test -s ../android/app/src/main/assets/horizon-wasm-std.wasm
+          # Compile the exact generated member into the Android WASM loader. Runtime
+          # filesystem paths differ between NativeActivity/linker and app-private files.
+          install -D -m 644 ../android/app/src/main/assets/horizon-wasm-std.wasm \
+            crates/horizon-mod-wasm/src/horizon-wasm-std.wasm
 
       - run: cargo install cargo-ndk --locked
 
@@ -554,6 +558,7 @@ jobs:
           "$APKSIGNER" verify --verbose "release/Horizon-${LABEL}.apk"
           unzip -l "release/Horizon-${LABEL}.apk" | grep -q 'lib/arm64-v8a/libhorizon_android.so'
           unzip -l "release/Horizon-${LABEL}.apk" | grep -q 'assets/jre.zip'
+          unzip -l "release/Horizon-${LABEL}.apk" | grep -q 'assets/horizon-wasm-std.wasm'
           unzip -l "release/Horizon-${LABEL}.apk" | grep -q 'assets/libtermux-proc-self-exe.so'
           unzip -l "release/Horizon-${LABEL}.apk" | grep -q 'assets/prepare_on_phone.py'
           unzip -l "release/Horizon-${LABEL}.apk" | grep -q 'assets/horizon-prepare'
