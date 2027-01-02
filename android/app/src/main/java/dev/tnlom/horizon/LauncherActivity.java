@@ -85,19 +85,16 @@ public class LauncherActivity extends Activity {
     private static final int MAX_RESOURCE_FILES = 100000;
     private static final long MAX_IMPORTED_PACKAGE = 512L << 20;
 
-    /* Two themes: background, sidebar, card, card border, button border, accent, second accent,
-       banner top, banner bottom. */
-    private static final String[] THEMES = {"Aurora", "Зимняя"};
+    /* Visual system: graphite canvas, raised slate surfaces, signal-orange actions. */
+    private static final String[] THEMES = {"Signal", "Зимняя"};
     private static final int[][] COLORS = {
-        // Aurora: ink-black canvas, layered midnight panels, cyan glass and violet light.
-        {0xFF070B14, 0xFF0C1321, 0xFF111C2D, 0xFF263750, 0xFF344A65,
-                0xFF55E5CF, 0xFF8D82FF, 0xFF0D3443, 0xFF201A43},
-        // A restrained winter palette; it uses the same component system.
-        {0xFF080F12, 0xFF101B20, 0xFF14252C, 0xFF29404A, 0xFF365361,
-                0xFF55D8C8, 0xFFFFC46B, 0xFF123C49, 0xFF2A2645},
+        {0xFF101114, 0xFF17191E, 0xFF202329, 0xFF343941, 0xFF454C56,
+                0xFFFF6B3D, 0xFFFFC36A, 0xFF45251D, 0xFF24212B},
+        {0xFF101619, 0xFF182126, 0xFF222D33, 0xFF35444B, 0xFF4A5A62,
+                0xFFFF865C, 0xFF9ADBCB, 0xFF3B2924, 0xFF1E3031},
     };
-    private static final int TEXT = 0xFFF4F7FF, MUTED = 0xFF9BAAC2, OK = 0xFF58E6C6;
-    private static final int WARN = 0xFFFFC46B, BAD = 0xFFFF7185;
+    private static final int TEXT = 0xFFF4F1EA, MUTED = 0xFFA0A3AA, OK = 0xFF8ED6B5;
+    private static final int WARN = 0xFFFFC36A, BAD = 0xFFFF7777;
 
     private final File shared = new File(Environment.getExternalStorageDirectory(), "Horizon");
 
@@ -249,18 +246,17 @@ public class LauncherActivity extends Activity {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(wide ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
         root.setFitsSystemWindows(true);
-        root.setBackground(new GradientDrawable(GradientDrawable.Orientation.TL_BR,
-                new int[] {c[0], c[1], c[0]}));
+        root.setBackgroundColor(c[0]);
 
         nav = new LinearLayout(this);
         nav.setOrientation(wide ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
-        nav.setBackgroundColor(c[1]);
+        nav.setBackground(shape(c[1], c[3], 24));
         nav.setGravity(wide ? Gravity.CENTER_HORIZONTAL : Gravity.CENTER);
-        nav.setPadding(dp(6), dp(8), dp(6), dp(8));
+        nav.setPadding(dp(8), dp(8), dp(8), dp(8));
 
         content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
-        content.setPadding(dp(20), dp(22), dp(20), dp(32));
+        content.setPadding(dp(22), dp(24), dp(22), dp(36));
         scroll = new ScrollView(this);
         scroll.setVerticalScrollBarEnabled(false);
         scroll.addView(content);
@@ -323,12 +319,12 @@ public class LauncherActivity extends Activity {
             item.setOrientation(LinearLayout.VERTICAL);
             item.setGravity(Gravity.CENTER_HORIZONTAL);
             item.setPadding(0, dp(4), 0, dp(4));
-            int navFill = target == lit ? (c[5] & 0x00FFFFFF) | 0x22000000 : 0x00000000;
-            int navStroke = target == lit ? (c[5] & 0x00FFFFFF) | 0x55000000 : 0x00000000;
-            item.setBackground(ripple(target == lit ? shape(navFill, navStroke, 18) : null, 18));
-            NavIcon icon = new NavIcon(this, tab[1], target == lit, c[5]);
+            int navFill = target == lit ? c[5] : 0x00000000;
+            int navStroke = target == lit ? c[5] : 0x00000000;
+            item.setBackground(ripple(target == lit ? shape(navFill, navStroke, 16) : null, 16));
+            NavIcon icon = new NavIcon(this, tab[1], target == lit, target == lit ? 0xFFFFFFFF : c[5]);
             item.addView(icon, new LinearLayout.LayoutParams(dp(54), dp(30)));
-            TextView label = text(names[tab[1]], 11, target == lit ? c[5] : MUTED, target == lit);
+            TextView label = text(names[tab[1]], 10, target == lit ? 0xFFFFFFFF : MUTED, target == lit);
             label.setGravity(Gravity.CENTER);
             label.setSingleLine(true);
             item.addView(label);
@@ -359,7 +355,7 @@ public class LauncherActivity extends Activity {
         LinearLayout hero = new LinearLayout(this);
         hero.setOrientation(LinearLayout.HORIZONTAL);
         hero.setGravity(Gravity.CENTER_VERTICAL);
-        hero.setPadding(dp(20), dp(22), dp(20), dp(22));
+        hero.setPadding(dp(20), dp(24), dp(20), dp(24));
         hero.setBackground(banner());
         hero.setElevation(dp(3));
         hero.addView(new LogoView(this, newYear()), new LinearLayout.LayoutParams(dp(86), dp(86)));
@@ -367,9 +363,9 @@ public class LauncherActivity extends Activity {
         LinearLayout words = new LinearLayout(this);
         words.setOrientation(LinearLayout.VERTICAL);
         words.setPadding(dp(16), 0, 0, 0);
-        words.addView(text("TNLOM  /  ANDROID EDITION", 10, 0xCCFFFFFF, true));
-        words.addView(text("Horizon", 36, 0xFFFFFFFF, true));
-        words.addView(text("Minecraft  ·  Vulkan  ·  ARM64", 12, 0xDDEBFFF9, false));
+        words.addView(text("TNLOM  /  ANDROID", 9, 0xCCFFFFFF, true));
+        words.addView(text("Horizon", 34, 0xFFFFFFFF, true));
+        words.addView(text("YOUR WORLD. YOUR RULES.", 10, 0xDDEBFFF9, true));
         TextView nativeTag = text("NATIVE CLIENT", 9, 0xFFFFFFFF, true);
         nativeTag.setLetterSpacing(0.12f);
         nativeTag.setPadding(dp(9), dp(5), dp(9), dp(5));
@@ -1587,14 +1583,16 @@ public class LauncherActivity extends Activity {
 
     private void title(String value, String subtitle) {
         LinearLayout heading = new LinearLayout(this);
-        heading.setGravity(Gravity.CENTER_VERTICAL);
-        View marker = new View(this);
-        marker.setBackground(shape(c[5], 0, 4));
-        LinearLayout.LayoutParams markerParams = new LinearLayout.LayoutParams(dp(4), dp(27));
-        markerParams.rightMargin = dp(12);
-        heading.addView(marker, markerParams);
-        TextView headingText = text(value, 26, TEXT, true);
-        headingText.setLetterSpacing(-0.02f);
+        heading.setOrientation(LinearLayout.VERTICAL);
+        TextView eyebrow = text("TNLOM  /  WORKSPACE", 9, c[5], true);
+        eyebrow.setLetterSpacing(0.18f);
+        heading.addView(eyebrow);
+        TextView headingText = text(value, 30, TEXT, true);
+        headingText.setLetterSpacing(-0.035f);
+        LinearLayout.LayoutParams headingTitleParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        headingTitleParams.topMargin = dp(3);
+        heading.addView(headingTitleParams == null ? headingText : headingText, headingTitleParams);
         heading.addView(headingText);
         add(content, heading, LinearLayout.LayoutParams.WRAP_CONTENT, 2);
         if (!subtitle.isEmpty()) {
@@ -1650,7 +1648,7 @@ public class LauncherActivity extends Activity {
     private GradientDrawable gradient(int radius) {
         GradientDrawable fill = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
                 new int[] {c[5], c[6]});
-        fill.setCornerRadius(dp(radius));
+        fill.setCornerRadius(dp(Math.min(radius, 16)));
         return fill;
     }
 
@@ -1670,7 +1668,7 @@ public class LauncherActivity extends Activity {
         b.setTextColor(0xFFFFFFFF);
         b.setTypeface(Typeface.DEFAULT_BOLD);
         b.setTextSize(height > 56 ? 18 : 15);
-        b.setBackground(ripple(gradient(20), 20));
+        b.setBackground(ripple(gradient(16), 16));
         add(parent, b, dp(height), 12);
         return b;
     }
@@ -1687,7 +1685,7 @@ public class LauncherActivity extends Activity {
     private Button half(LinearLayout row, String value, View.OnClickListener action) {
         Button b = flat(value, action);
         b.setTextColor(TEXT);
-        b.setBackground(ripple(shape(c[2], c[4], 16), 16));
+        b.setBackground(ripple(shape(c[2], c[4], 13), 13));
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, dp(50), 1);
         params.setMargins(dp(3), dp(8), dp(3), 0);
         row.addView(b, params);
@@ -1760,7 +1758,7 @@ public class LauncherActivity extends Activity {
     private Drawable banner() {
         GradientDrawable base = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
                 new int[] {c[7], c[8]});
-        base.setCornerRadius(dp(20));
+        base.setCornerRadius(dp(18));
         if (!newYear()) return base;
         return new LayerDrawable(new Drawable[] {base,
                 new SnowDrawable(getResources().getDisplayMetrics().density)});
@@ -1898,8 +1896,8 @@ public class LauncherActivity extends Activity {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setPadding(dp(18), dp(18), dp(18), dp(18));
-        card.setBackground(shape(c[2], c[3], 22));
-        card.setElevation(dp(2));
+        card.setBackground(shape(c[2], c[3], 16));
+        card.setElevation(dp(1));
         add(content, card, LinearLayout.LayoutParams.WRAP_CONTENT, 12);
         return card;
     }
@@ -1907,7 +1905,7 @@ public class LauncherActivity extends Activity {
     private Button button(LinearLayout parent, String text, View.OnClickListener action) {
         Button b = flat(text, action);
         b.setTextColor(TEXT);
-        b.setBackground(ripple(shape(c[2], c[4], 14), 14));
+        b.setBackground(ripple(shape(c[2], c[4], 12), 12));
         add(parent, b, dp(52), 10);
         return b;
     }
